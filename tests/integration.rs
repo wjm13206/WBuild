@@ -477,3 +477,225 @@ fn unknown_target_is_reported() {
         "error should mention the target:\n{text}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Tasks (`[task.<name>]`)
+// ---------------------------------------------------------------------------
+
+fn task_project(body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("wbuild.toml"),
+        &format!("[project]\nname = \"tasks\"\n\n{body}\n"),
+    );
+    dir
+}
+
+/// The platform a task must *not* claim to run on: whichever host we are not.
+fn elsewhere() -> &'static str {
+    if cfg!(windows) {
+        "linux"
+    } else {
+        "windows"
+    }
+}
+
+#[test]
+fn tasks_run_after_their_dependencies() {
+    let dir = task_project(
+        r#"[task.first]
+cmd = "echo marker-first"
+
+[task.second]
+deps = ["first"]
+cmd = "echo marker-second"
+"#,
+    );
+    let out = run(dir.path(), &["task", "second"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let first = text.find("marker-first").expect("first task did not run");
+    let second = text.find("marker-second").expect("second task did not run");
+    assert!(first < second, "dependency order was ignored:\n{text}");
+}
+
+#[test]
+fn tasks_run_in_declaration_free_alphabetical_order_without_arguments() {
+    let dir = task_project(
+        r#"[task.alpha]
+cmd = "echo marker-alpha"
+
+[task.beta]
+cmd = "echo marker-beta"
+"#,
+    );
+    let out = run(dir.path(), &["task"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("2 task(s)"), "unexpected banner:\n{text}");
+    assert!(text.contains("marker-alpha") && text.contains("marker-beta"));
+}
+
+#[test]
+fn task_platform_filters_skip_foreign_hosts() {
+    let dir = task_project(&format!(
+        r#"[task.only-elsewhere]
+platforms = ["{}"]
+cmd = "echo marker-elsewhere"
+"#,
+        elsewhere()
+    ));
+    let out = run(dir.path(), &["task", "only-elsewhere"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("skipped"), "task was not skipped:\n{text}");
+    assert!(!text.contains("marker-elsewhere"));
+
+    // Running everything must skip it as well, not fail.
+    let out = run(dir.path(), &["task"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("marker-elsewhere"));
+}
+
+#[test]
+fn tasks_interpolate_variables_and_escape_dollars() {
+    let dir = task_project(
+        r#"[vars]
+GREETING = "hi"
+
+[env]
+SCOPE = "project"
+
+[task.show]
+vars = { NAME = "wbuild" }
+cmd = "echo $GREETING $NAME $SCOPE $OS/$ARCH $$LITERAL"
+"#,
+    );
+    let out = run(dir.path(), &["task", "show"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("hi wbuild project"), "vars missing:\n{text}");
+    assert!(text.contains("$LITERAL"), "`$$` was not escaped:\n{text}");
+    let host = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    assert!(
+        text.contains(&host.replace("x86_64", "amd64")),
+        "`$OS/$ARCH` did not expand to the host ({host}):\n{text}"
+    );
+}
+
+#[test]
+fn tasks_forward_trailing_arguments() {
+    let dir = task_project(
+        r#"[task.args]
+cmd = "echo got: $ARGS"
+"#,
+    );
+    let out = run(dir.path(), &["task", "args", "--", "one", "two"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("got: one two"),
+        "arguments were not forwarded:\n{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn failing_task_stops_and_propagates_the_exit_code() {
+    let dir = task_project(
+        r#"[task.boom]
+cmd = ["echo marker-before", "exit 3", "echo marker-after"]
+"#,
+    );
+    let out = run(dir.path(), &["task", "boom"]);
+    assert_eq!(out.status.code(), Some(3));
+    let text = stdout(&out);
+    assert!(text.contains("marker-before"));
+    assert!(
+        !text.contains("marker-after"),
+        "commands kept running:\n{text}"
+    );
+    assert!(stderr(&out).contains("failed"));
+}
+
+#[test]
+fn task_cycles_are_reported() {
+    let dir = task_project(
+        r#"[task.a]
+cmd = "echo a"
+deps = ["b"]
+
+[task.b]
+cmd = "echo b"
+deps = ["a"]
+"#,
+    );
+    let out = run(dir.path(), &["task", "a"]);
+    assert!(!out.status.success());
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(text.contains("cycle"), "cycle not reported:\n{text}");
+}
+
+#[test]
+fn unknown_task_is_reported() {
+    let dir = task_project(
+        r#"[task.known]
+cmd = "echo known"
+"#,
+    );
+    let out = run(dir.path(), &["task", "unknown"]);
+    assert!(!out.status.success());
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(text.contains("unknown task `unknown`"), "{text}");
+}
+
+#[test]
+fn task_list_and_dry_run() {
+    let dir = task_project(
+        r#"[task.hello]
+desc = "say hello"
+cmd = "echo marker-hello"
+"#,
+    );
+    let listed = run(dir.path(), &["task", "--list"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let text = stdout(&listed);
+    assert!(
+        text.contains("hello") && text.contains("say hello"),
+        "{text}"
+    );
+
+    // The unified `list` shows tasks as well.
+    let unified = run(dir.path(), &["list"]);
+    assert!(unified.status.success(), "{}", stderr(&unified));
+    assert!(stdout(&unified).contains("tasks:"), "{}", stdout(&unified));
+
+    // A dry run prints the command without running it, so the marker shows up
+    // exactly once (in the echoed command line) instead of twice.
+    let dry = run(dir.path(), &["task", "--dry-run", "hello"]);
+    assert!(dry.status.success(), "{}", stderr(&dry));
+    let text = stdout(&dry);
+    assert!(text.contains("echo marker-hello"), "{text}");
+    assert_eq!(
+        text.matches("marker-hello").count(),
+        1,
+        "dry run executed the command:\n{text}"
+    );
+}
+
+#[test]
+fn a_configuration_of_tasks_only_is_valid() {
+    let dir = task_project(
+        r#"[task.only]
+cmd = "echo marker-only"
+"#,
+    );
+    let out = run(dir.path(), &["build"]);
+    assert!(
+        out.status.success(),
+        "a task-only project should not need targets:\n{}",
+        stderr(&out)
+    );
+    let out = run(dir.path(), &["task", "only"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("marker-only"));
+}

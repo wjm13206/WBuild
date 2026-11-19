@@ -21,12 +21,13 @@ WBuild 的命令行采用 `wbuild [全局选项] <子命令> [子命令选项] [
 | `build [TARGET...]` | 构建全部或指定目标 |
 | `rebuild [TARGET...]` | 先清理再构建 |
 | `clean [--all]` | 删除输出目录；`--all` 同时删除状态、哈希索引与缓存 |
-| `list` | 列出目标、种类、源码与链接 |
+| `list` | 列出目标、种类、源码、链接与任务 |
 | `doctor` | 显示配置路径与检测到的工具链 |
 | `graph [-o FILE]` | 输出 Graphviz DOT 构建图，`-o` 写入文件而非标准输出 |
 | `watch` | 轮询源文件并自动重建（500ms 间隔） |
 | `run [TARGET] -- [ARGS...]` | 构建后运行可执行产物；`--` 之后的参数原样传给子进程 |
 | `test [TARGET...]` | 构建并运行所有 `test = true` 的目标 |
+| `task [NAME...] [--list] [--dry-run] [-- ARGS...]` | 运行 `[task.<name>]` 声明的 shell 任务 |
 | `configure` | 打印解析后的配置，不执行构建 |
 | `profile` | 读取 `.wbuild/timings.json`，列出最慢的步骤 |
 | `cache [stats\|clean\|dir]` | 缓存统计 / 清空缓存 / 打印缓存目录 |
@@ -91,9 +92,13 @@ demo v0.1.0 (C:/code/demo/wbuild.toml)
 
   app                 exe       src/main.c -> core
   core                staticlib core/*.c
+
+tasks:
+  fmt                  all        格式化源码
+  package              all        打包发布产物 -> fmt
 ```
 
-每行格式：`<名称>    <种类>    <sources...> -> <links>`。
+每行格式：`<名称>    <种类>    <sources...> -> <links>`；任务段的 `<种类>` 列显示 `platforms`（无过滤时为 `all`），括号内标注当前平台上是否会被跳过。
 
 ### doctor
 
@@ -153,6 +158,70 @@ test app_tests (build/debug/app_tests)
 
 > `no test targets configured; mark at least one executable target with \`test = true\``
 
+### task
+
+```
+wbuild task [NAME...] [--list] [--dry-run] [-- ARGS...]
+```
+
+| 选项 / 参数 | 说明 |
+| --- | --- |
+| `NAME...` | 要运行的任务名；省略时运行当前平台上所有任务 |
+| `--list` | 只列出任务（平台过滤结果一并标出），不执行 |
+| `--dry-run` | 打印 `$ <命令>` 但不执行 |
+| `-- ARGS...` | 转发给任务的参数，命令中以 `$ARGS` 引用 |
+
+任务按 `deps` 拓扑排序执行，依赖先于依赖者；首个失败命令会终止运行。
+
+运行示例：
+
+```console
+$ wbuild task package
+
+WBuild 0.1.1  |  tasks  |  2 task(s)  |  linux/amd64
+
+[1/2] fmt 格式化源码
+      $ cargo fmt --all
+
+[2/2] package 打包发布产物
+      $ wbuild build -p release
+      $ cp build/release/app dist/
+
+Finished 2 task(s) in 1.02s
+```
+
+`--list` 示例：
+
+```console
+$ wbuild task --list
+demo v0.1.0 (C:/code/demo/wbuild.toml)
+
+  fmt                  all        格式化源码
+  package              all        打包发布产物 -> fmt
+  windows-only         windows    仅在 Windows 上执行  (skipped on this host)
+
+  3 task(s) on linux/amd64
+```
+
+失败示例（退出码取自失败的命令）：
+
+```console
+$ wbuild task boom
+WBuild 0.1.1  |  tasks  |  1 task(s)  |  linux/amd64
+
+[1/1] boom
+      $ exit 3
+
+error: task `boom` failed with exit code 3
+```
+
+报错原文：
+
+> `unknown task \`{name}\` (did you mean \`{hint}\`?)`
+> `\`{name}\` is a build target, not a task; run \`wbuild build {name}\` or declare a \`[task.{name}]\``
+> `dependency cycle between tasks: a -> b -> c -> a`
+> `task \`{name}\`: cannot expand command: undefined variable \`$X\` (write \`$$` for a literal `$`)`
+
 ### configure
 
 不构建，打印已解析配置：
@@ -169,6 +238,10 @@ demo v0.1.0
 targets:
   app             exe,test    3 source(s)
   core            staticlib   2 source(s)
+
+tasks:
+  fmt                  all        格式化源码
+  package              all        打包发布产物 -> fmt
 ```
 
 ### profile
@@ -206,5 +279,5 @@ wbuild init [DIR] [--name N] [--force]
 | 码 | 含义 |
 | --- | --- |
 | `0` | 成功 |
-| `1` | 构建/运行/测试失败（`run` 返回子进程自身退出码） |
-| 其他 | 配置错误、未找到 `wbuild.toml` 等 |
+| `1` | 构建/测试失败 |
+| 其他 | 任务或 `run` 的子进程退出码（原样透出）；配置错误、未找到 `wbuild.toml`、未知目标/任务等为 `2` |

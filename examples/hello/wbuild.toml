@@ -23,3 +23,19 @@ include = ["core/include"]
 opt = 2
 debug = false
 cflags = ["-Wall", "-Wextra"]
+
+[task.check]
+desc = "打印解析后的配置（不构建）"
+cmd = "wbuild configure"
+
+[task.demo]
+desc = "构建并运行示例程序"
+deps = ["check"]
+cmd = ["wbuild build", "build\\debug\\app.exe"]
+platforms = ["windows"]
+
+[task.demo-unix]
+desc = "构建并运行示例程序"
+deps = ["check"]
+cmd = ["wbuild build", "build/debug/app"]
+platforms = ["unix"]

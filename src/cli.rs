@@ -70,6 +70,8 @@ pub enum Commands {
     Run(RunArgs),
     /// Build and run every target marked with `test = true`.
     Test(BuildArgs),
+    /// Run shell tasks declared as `[task.<name>]`.
+    Task(TaskArgs),
     /// Print the resolved configuration without building.
     Configure,
     /// Show the slowest steps from the last `--timings` build.
@@ -154,6 +156,25 @@ pub struct GraphArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct TaskArgs {
+    /// Tasks to run (default: every task that applies to this host).
+    pub names: Vec<String>,
+
+    /// List the declared tasks instead of running them.
+    #[arg(long)]
+    pub list: bool,
+
+    /// Print the commands without executing them.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Arguments exposed to the commands as `$ARGS`; everything after `--` is
+    /// forwarded verbatim.
+    #[arg(last = true, allow_hyphen_values = true, value_name = "ARGS")]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct InitArgs {
     /// Directory to initialize (default: current directory).
     #[arg(default_value = ".")]
@@ -201,6 +222,20 @@ pub fn run(cli: Cli) -> Result<i32> {
             let loaded = load(&cli)?;
             let req = request(&cli, args, false);
             engine::test(&loaded, &req)
+        }
+        Commands::Task(args) => {
+            let loaded = load(&cli)?;
+            if args.list {
+                crate::task::list(&loaded)?;
+                return Ok(0);
+            }
+            let req = crate::task::TaskRequest {
+                names: args.names.clone(),
+                args: args.args.clone(),
+                dry_run: args.dry_run,
+                quiet: cli.quiet,
+            };
+            crate::task::run(&loaded, &req)
         }
         Commands::Configure => {
             let loaded = load(&cli)?;

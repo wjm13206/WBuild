@@ -33,10 +33,7 @@ impl StampSlot {
 
         let mut active = gate.0.lock().unwrap_or_else(|err| err.into_inner());
         while *active >= gate.2 {
-            active = gate
-                .1
-                .wait(active)
-                .unwrap_or_else(|err| err.into_inner());
+            active = gate.1.wait(active).unwrap_or_else(|err| err.into_inner());
         }
         *active += 1;
         drop(active);

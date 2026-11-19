@@ -32,6 +32,16 @@ pub struct Config {
     /// Build targets, declared as `[target.<name>]`.
     #[serde(default)]
     pub target: BTreeMap<String, Target>,
+    /// Project-wide interpolation variables, declared as `[vars]`.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// Environment passed to tasks and overlaid onto the process environment
+    /// when running them, declared as `[env]`.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Shell tasks, declared as `[task.<name>]`.
+    #[serde(default)]
+    pub task: BTreeMap<String, Task>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -347,8 +357,8 @@ impl Config {
         if self.build.state_dir.trim().is_empty() {
             bail!("`build.state_dir` must not be empty");
         }
-        if self.target.is_empty() {
-            bail!("no build targets declared; add at least one `[target.<name>]` table");
+        if self.target.is_empty() && self.task.is_empty() {
+            bail!("nothing to do: add at least one `[target.<name>]` or `[task.<name>]` table");
         }
         for (name, target) in &self.target {
             if name.trim().is_empty() {
@@ -358,6 +368,39 @@ impl Config {
             if let Some(preset) = &target.toolchain {
                 if !self.toolchain.contains_key(preset) {
                     bail!("target `{name}`: unknown toolchain preset `{preset}`");
+                }
+            }
+        }
+        for name in self.vars.keys() {
+            if !crate::task::is_identifier(name) {
+                bail!("`{name}` is not a valid variable name (letters, digits, `_`)");
+            }
+        }
+        for name in self.env.keys() {
+            if name.trim().is_empty() {
+                bail!("environment variable names must not be empty");
+            }
+        }
+        for (name, task) in &self.task {
+            if name.trim().is_empty() {
+                bail!("task names must not be empty");
+            }
+            if self.target.contains_key(name) {
+                bail!("`{name}` is declared both as a target and as a task");
+            }
+            task.validate(name)?;
+            for dep in &task.deps {
+                if dep == name {
+                    bail!("task `{name}` cannot depend on itself");
+                }
+                if !self.task.contains_key(dep) {
+                    if self.target.contains_key(dep) {
+                        bail!(
+                            "task `{name}`: `{dep}` is a build target, not a task; \
+                             depend on tasks only"
+                        );
+                    }
+                    bail!("task `{name}`: unknown dependency `{dep}`");
                 }
             }
         }
@@ -676,6 +719,81 @@ impl Target {
     }
 }
 
+/// A `[task.<name>]` table: shell command lines plus its dependencies.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    /// Free-form description, shown by `wbuild list` and `wbuild task --list`.
+    #[serde(default)]
+    pub desc: Option<String>,
+    /// Shell command lines, run in order. A single string is accepted too.
+    #[serde(default, alias = "commands", alias = "run")]
+    pub cmd: CommandList,
+    /// Tasks that must finish before this one starts.
+    #[serde(default)]
+    pub deps: Vec<String>,
+    /// Platform filters such as `windows`, `linux/amd64` or `unix`.
+    /// An empty list applies everywhere.
+    #[serde(default, alias = "on")]
+    pub platforms: Vec<String>,
+    /// Task-scoped interpolation variables; they win over project `[vars]`.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// Extra environment variables exported to this task's commands.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+impl Task {
+    fn validate(&self, name: &str) -> Result<()> {
+        if self.cmd.0.is_empty() || self.cmd.0.iter().all(|line| line.trim().is_empty()) {
+            bail!("task `{name}`: `cmd` must not be empty");
+        }
+        for raw in &self.platforms {
+            crate::task::PlatformSpec::parse(raw)
+                .with_context(|| format!("task `{name}`: invalid platform filter"))?;
+        }
+        for key in self.vars.keys() {
+            if !crate::task::is_identifier(key) {
+                bail!("task `{name}`: `{key}` is not a valid variable name (letters, digits, `_`)");
+            }
+        }
+        for key in self.env.keys() {
+            if key.trim().is_empty() {
+                bail!("task `{name}`: environment variable names must not be empty");
+            }
+        }
+        if let Some(desc) = &self.desc {
+            if desc.trim().is_empty() {
+                bail!("task `{name}`: `desc` must not be empty when present");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A command payload: either one string or a list of strings.
+#[derive(Debug, Clone, Default)]
+pub struct CommandList(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for CommandList {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            One(String),
+            Many(Vec<String>),
+        }
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::One(line) => CommandList(vec![line]),
+            Raw::Many(lines) => CommandList(lines),
+        })
+    }
+}
+
 /// The configuration plus resolved filesystem locations.
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
@@ -931,5 +1049,182 @@ program = "tool"
         )
         .unwrap();
         assert!(missing_output.target["gen"].validate("gen").is_err());
+    }
+
+    fn task_config(text: &str) -> Config {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn parses_tasks_vars_and_env() {
+        let cfg = task_config(
+            r#"
+[project]
+name = "demo"
+
+[vars]
+CC = "clang"
+PREFIX = "build/out"
+
+[env]
+RUST_BACKTRACE = "1"
+
+[task.hello]
+desc = "say hello"
+cmd = "echo hello $CC"
+
+[task.build]
+desc = "build it"
+cmd = ["echo one", "echo two"]
+deps = ["hello"]
+platforms = ["linux", "windows/amd64"]
+vars = { TARGET = "release" }
+env = { LOCAL = "1" }
+"#,
+        );
+        assert_eq!(cfg.vars["CC"], "clang");
+        assert_eq!(cfg.env["RUST_BACKTRACE"], "1");
+        let hello = &cfg.task["hello"];
+        assert_eq!(hello.desc.as_deref(), Some("say hello"));
+        assert_eq!(hello.cmd.0, vec!["echo hello $CC"]);
+        let build = &cfg.task["build"];
+        assert_eq!(build.cmd.0.len(), 2);
+        assert_eq!(build.deps, vec!["hello"]);
+        assert_eq!(build.platforms, vec!["linux", "windows/amd64"]);
+        assert_eq!(build.vars["TARGET"], "release");
+        assert_eq!(build.env["LOCAL"], "1");
+    }
+
+    #[test]
+    fn task_command_accepts_aliases_and_a_bare_target_only_config() {
+        let cfg = task_config(
+            r#"
+[project]
+name = "demo"
+
+[task.run]
+run = "echo hi"
+on = ["unix"]
+"#,
+        );
+        assert_eq!(cfg.task["run"].cmd.0, vec!["echo hi"]);
+        assert_eq!(cfg.task["run"].platforms, vec!["unix"]);
+        // A configuration made only of tasks is valid: no build targets needed.
+        let mut cfg = cfg;
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn task_validation_rejects_bad_configurations() {
+        let empty_cmd = task_config(
+            r#"
+[project]
+name = "demo"
+[task.noop]
+desc = "nothing"
+"#,
+        );
+        assert!(empty_cmd.task["noop"].validate("noop").is_err());
+
+        let bad_platform = task_config(
+            r#"
+[project]
+name = "demo"
+[task.bad]
+cmd = "echo x"
+platforms = ["plan9"]
+"#,
+        );
+        assert!(bad_platform.task["bad"].validate("bad").is_err());
+
+        let bad_var = task_config(
+            r#"
+[project]
+name = "demo"
+[task.bad]
+cmd = "echo x"
+vars = { "1bad" = "x" }
+"#,
+        );
+        assert!(bad_var.task["bad"].validate("bad").is_err());
+    }
+
+    #[test]
+    fn task_dependencies_must_exist_and_be_tasks() {
+        let unknown = task_config(
+            r#"
+[project]
+name = "demo"
+[task.a]
+cmd = "echo a"
+deps = ["missing"]
+"#,
+        );
+        let mut unknown = unknown;
+        assert!(unknown
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("unknown dependency"));
+
+        let self_dep = task_config(
+            r#"
+[project]
+name = "demo"
+[task.a]
+cmd = "echo a"
+deps = ["a"]
+"#,
+        );
+        let mut self_dep = self_dep;
+        assert!(self_dep
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("itself"));
+
+        let target_dep = task_config(
+            r#"
+[project]
+name = "demo"
+[target.app]
+sources = ["a.c"]
+[task.a]
+cmd = "echo a"
+deps = ["app"]
+"#,
+        );
+        let mut target_dep = target_dep;
+        assert!(target_dep
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("build target"));
+    }
+
+    #[test]
+    fn target_and_task_names_must_not_collide() {
+        let mut cfg = task_config(
+            r#"
+[project]
+name = "demo"
+[target.app]
+sources = ["a.c"]
+[task.app]
+cmd = "echo app"
+"#,
+        );
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn empty_config_is_rejected() {
+        let mut cfg = task_config(
+            r#"
+[project]
+name = "demo"
+"#,
+        );
+        assert!(cfg.validate().is_err());
     }
 }

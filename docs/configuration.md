@@ -101,6 +101,20 @@ args = []
 inputs = []
 outputs = []
 test = false
+
+[vars]
+<NAME> = "value"
+
+[env]
+<NAME> = "value"
+
+[task.<name>]
+desc = null
+cmd = []
+deps = []
+platforms = []
+vars = {}
+env = {}
 ```
 
 字段以 `?` 标注为**可选**，其余视语义拥有默认值。数组字段缺省为空；布尔字段缺省见各节。
@@ -311,6 +325,143 @@ target = "x86_64-linux-musl"
 [target.cross]
 sources = ["src/main.c"]
 toolchain = "musl"
+```
+
+---
+
+## [vars]
+
+项目级变量表，供任务（`[task.<name>]`）的命令插值使用。键必须是合法标识符（字母、数字、`_`，且不以数字开头）。
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `<NAME>` | `string` | — | 变量名到大写字符串的映射 |
+
+```toml
+[vars]
+PREFIX = "dist"
+CC = "clang"
+```
+
+## [env]
+
+项目级环境变量表。两项作用：
+
+1. 参与任务命令的变量插值（优先级低于 `[vars]`）；
+2. 执行任务时导出到子进程环境。
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `<NAME>` | `string` | — | 环境变量名到值的映射，名字不能为空 |
+
+## [task.<name>]
+
+任务是一组**按顺序执行**的 shell 命令行。构建目标只描述如何编译，任务是其余的逃生口（格式化、打包、部署、清理）。任务**不参与增量与缓存**：每次被调用都会执行。
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `desc` | `string` | 无 | 描述，`wbuild list` 与 `wbuild task --list` 中显示 |
+| `cmd` | `string` 或 `string[]` | (必填) | shell 命令行；单个字符串等价于单元素数组。别名：`commands`、`run` |
+| `deps` | `string[]` | `[]` | 必须先完成的其他任务名（拓扑排序，成环报错） |
+| `platforms` | `string[]` | `[]` | 平台过滤，见下节；留空表示所有平台 |
+| `vars` | `table` | `{}` | 任务级变量，优先级最高 |
+| `env` | `table` | `{}` | 任务级环境变量，导出到命令并参与插值 |
+
+### 执行语义
+
+- 命令通过平台 shell 执行：Windows 用 `cmd /C`，其他平台用 `sh -c`。工作目录是项目根目录。这与构建步骤的"绝不经过 shell、绝不拼接字符串"约束相反，是刻意保留的逃生口。
+- 命令逐条串行执行；首个返回非零退出码的命令会终止该任务，后续任务不再运行，`wbuild` 以该退出码结束。
+- 不带任务名调用 `wbuild task` 时，运行当前平台上所有任务；作为依赖被引入的任务即使自身平台不匹配，也会随上游任务一起跳过。
+- `deps` 只能指向任务，不能指向构建目标。
+
+### platforms 过滤
+
+每个条目是 `os` 或 `os/arch`，大小写不敏感，任意一条匹配即视为命中。
+
+| 写法 | 含义 |
+| --- | --- |
+| `default`、`any`、`all`、`*` | 恒真 |
+| `windows`、`linux`、`macos` | 单一系统（别名 `win32`、`darwin`、`osx` 等会归一化） |
+| `unix` | 所有类 Unix 系统（`linux`、`macos`、BSD 等），不含 Windows |
+| `linux/amd64` | 系统 + 架构同时匹配 |
+| `linux/any` | 等价于 `linux` |
+| `arm64` | 未知架构会报错 |
+
+架构归一化：`x86_64`/`x64`/`64` → `amd64`，`x86`/`i686`/`32` → `386`，`aarch64` → `arm64`，`armv7` → `arm`。
+
+### 变量插值
+
+命令行与 `desc` 之外的所有字符串（`cmd`、`env` 值）都会做插值：
+
+| 形式 | 含义 |
+| --- | --- |
+| `$NAME` | 变量值；未定义时报错 |
+| `${NAME}` | 同上，可容纳非标识符边界 |
+| `$$` | 字面量 `$` |
+| 其他 `$` | 原样保留（便于书写 `awk '{print $1}'`） |
+
+变量查找顺序（后者覆盖前者）：系统环境变量 → `$OS`/`$ARCH`/`$ARGS` → 项目 `[env]` → 项目 `[vars]` → 任务 `env` → 任务 `vars`。
+
+内置变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `$OS` | 归一化后的宿主系统，如 `windows`、`linux`、`macos` |
+| `$ARCH` | 归一化后的宿主架构，如 `amd64`、`arm64` |
+| `$ARGS` | `wbuild task NAME -- ...` 中 `--` 之后的参数，以空格连接，含空格的参数会被双引号包裹 |
+
+### 校验规则（逐字）
+
+- `task \`{name}\`: \`cmd\` must not be empty`
+- `task \`{name}\`: invalid platform filter: unknown operating system \`{os}\` in platform filter \`{raw}\``
+- `task \`{name}\`: invalid platform filter: unknown architecture \`{arch}\` in platform filter \`{raw}\``
+- `task \`{name}\`: \`{key}\` is not a valid variable name (letters, digits, \`_\`)`
+- `task \`{name}\`: \`desc\` must not be empty when present`
+- `task \`{name}\` cannot depend on itself`
+- `task \`{name}\`: unknown dependency \`{dep}\``
+- `task \`{name}\`: \`{dep}\` is a build target, not a task; depend on tasks only`
+- `\`{name}\` is declared both as a target and as a task`
+- `nothing to do: add at least one \`[target.<name>]\` or \`[task.<name>]\` table` — 目标与任务都为空。
+
+### 完整示例
+
+```toml
+[vars]
+PREFIX = "dist"
+
+[task.fmt]
+desc = "格式化源码"
+cmd = "cargo fmt --all"
+
+[task.docs]
+desc = "生成文档"
+platforms = ["unix"]
+cmd = ["mkdir -p $PREFIX/doc", "cp README.md $PREFIX/doc/"]
+
+[task.package]
+desc = "打包发布产物"
+deps = ["docs"]
+platforms = ["windows", "linux/amd64", "macos/arm64"]
+cmd = [
+  "wbuild build -p release",
+  "echo packaging for $OS/$ARCH into $PREFIX",
+]
+```
+
+```console
+$ wbuild task package
+WBuild 0.1.1  |  tasks  |  2 task(s)  |  linux/amd64
+
+[1/2] docs 生成文档
+      $ mkdir -p dist/doc
+      $ cp README.md dist/doc/
+
+[2/2] package 打包发布产物
+      $ wbuild build -p release
+      $ echo packaging for linux/amd64 into dist
+packaging for linux/amd64 into dist
+
+Finished 2 task(s) in 1.02s
 ```
 
 ---

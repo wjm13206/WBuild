@@ -317,15 +317,17 @@ fn execute_step(step: &Step, ctx: &ExecContext<'_>) -> StepOutcome {
                 continue;
             }
             match restore_cached(step, &cached, &cached_extras) {
-                Ok(()) if {
-                    // The restore just rewrote the outputs, so drop the stamps
-                    // memoized from the pre-restore check and look again.
-                    ctx.hasher.invalidate(&step.output);
-                    for extra in &step.extra_outputs {
-                        ctx.hasher.invalidate(extra);
-                    }
-                    outputs_exist(step, ctx)
-                } => {
+                Ok(())
+                    if {
+                        // The restore just rewrote the outputs, so drop the stamps
+                        // memoized from the pre-restore check and look again.
+                        ctx.hasher.invalidate(&step.output);
+                        for extra in &step.extra_outputs {
+                            ctx.hasher.invalidate(extra);
+                        }
+                        outputs_exist(step, ctx)
+                    } =>
+                {
                     let fp_post = if entry.deps.as_slice() == prev_deps {
                         fp_pre.clone()
                     } else {
@@ -486,11 +488,7 @@ fn outputs_exist(step: &Step, ctx: &ExecContext<'_>) -> bool {
     // Existence is answered from the hasher's stamp memo, which is also what the
     // fingerprint uses. A step's outputs are therefore stat'ed once per build
     // (and not at all when another step already stamped them), instead of twice.
-    ctx.hasher.exists(&step.output)
-        && step
-            .extra_outputs
-            .iter()
-            .all(|p| ctx.hasher.exists(p))
+    ctx.hasher.exists(&step.output) && step.extra_outputs.iter().all(|p| ctx.hasher.exists(p))
 }
 
 fn ensure_parents(step: &Step) -> std::io::Result<()> {

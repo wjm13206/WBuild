@@ -51,12 +51,12 @@ impl BuildSummary {
     }
 }
 
-struct Painter {
+pub(crate) struct Painter {
     enabled: bool,
 }
 
 impl Painter {
-    fn new(enabled: bool) -> Self {
+    pub(crate) fn new(enabled: bool) -> Self {
         Self { enabled }
     }
 
@@ -68,19 +68,19 @@ impl Painter {
         }
     }
 
-    fn dim(&self, text: &str) -> String {
+    pub(crate) fn dim(&self, text: &str) -> String {
         self.paint("2", text)
     }
-    fn green(&self, text: &str) -> String {
+    pub(crate) fn green(&self, text: &str) -> String {
         self.paint("32", text)
     }
-    fn red(&self, text: &str) -> String {
+    pub(crate) fn red(&self, text: &str) -> String {
         self.paint("31", text)
     }
     fn cyan(&self, text: &str) -> String {
         self.paint("36", text)
     }
-    fn bold(&self, text: &str) -> String {
+    pub(crate) fn bold(&self, text: &str) -> String {
         self.paint("1", text)
     }
 }
@@ -501,6 +501,7 @@ pub fn list(loaded: &LoadedConfig) -> Result<()> {
         loaded.path.display()
     );
     println!();
+    let no_targets = loaded.config.target.is_empty();
     for (name, target) in &loaded.config.target {
         let links = if target.links.is_empty() {
             String::new()
@@ -514,6 +515,14 @@ pub fn list(loaded: &LoadedConfig) -> Result<()> {
             target.sources.join(", "),
             painter.dim(&links)
         );
+    }
+    let tasks = crate::task::rows(loaded)?;
+    if !tasks.is_empty() {
+        if !no_targets {
+            println!();
+        }
+        println!("{}", painter.dim("tasks:"));
+        crate::task::print_rows(&tasks, &painter);
     }
     Ok(())
 }
@@ -896,6 +905,9 @@ pub fn configure(loaded: &LoadedConfig, requested: Option<&str>) -> Result<()> {
 
     println!();
     println!("targets:");
+    if loaded.config.target.is_empty() {
+        println!("  {}", painter.dim("(none declared)"));
+    }
     for (name, target) in &loaded.config.target {
         let mut tags = vec![target.kind.as_str()];
         if target.test {
@@ -930,6 +942,12 @@ pub fn configure(loaded: &LoadedConfig, requested: Option<&str>) -> Result<()> {
             painter.dim(&tags.join(",")),
             detail
         );
+    }
+    let tasks = crate::task::rows(loaded)?;
+    if !tasks.is_empty() {
+        println!();
+        println!("tasks:");
+        crate::task::print_rows(&tasks, &painter);
     }
     Ok(())
 }

@@ -9,8 +9,8 @@
 | 文档 | 内容 |
 | --- | --- |
 | [快速开始](getting-started.md) | 安装、第一个项目、目录结构、常用命令速览 |
-| [配置参考](configuration.md) | `wbuild.toml` 全部字段：`[project]`、`[build]`、`[compiler]`、`[toolchain.*]`、`[profiles.*]`、`[target.*]` |
-| [示例集](cookbook.md) | C / C++ / 汇编 / rustc / Cargo / 对象文件 / 自定义步骤 / 多产物 / 交叉编译 |
+| [配置参考](configuration.md) | `wbuild.toml` 全部字段：`[project]`、`[build]`、`[compiler]`、`[toolchain.*]`、`[profiles.*]`、`[target.*]`、`[vars]`、`[env]`、`[task.*]` |
+| [示例集](cookbook.md) | C / C++ / 汇编 / rustc / Cargo / 对象文件 / 自定义步骤 / 任务 / 多产物 / 交叉编译 |
 | [命令行参考](cli.md) | 每个子命令、构建选项、全局选项、输出格式与退出码 |
 | [增量与缓存](incrementality.md) | 指纹构成、依赖追踪、内容寻址缓存、状态文件与构建锁 |
 | [架构](architecture.md) | 模块划分、构建流水线、并发调度、设计约束 |

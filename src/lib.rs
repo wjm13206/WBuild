@@ -22,6 +22,7 @@ pub mod graph;
 pub mod hash;
 pub mod plan;
 pub mod state;
+pub mod task;
 pub mod toolchain;
 pub mod util;
 pub mod watch;

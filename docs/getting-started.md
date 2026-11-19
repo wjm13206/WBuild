@@ -104,7 +104,10 @@ wbuild build -p release
 | `wbuild run` | 构建后运行第一个可执行目标 |
 | `wbuild run app -- --help` | 运行目标并透传参数 |
 | `wbuild test` | 构建并运行所有 `test = true` 目标 |
-| `wbuild list` | 列出目标、种类与源码 |
+| `wbuild task` | 运行当前平台上所有 `[task.<name>]` 任务 |
+| `wbuild task fmt` | 运行指定任务（连同其 `deps`） |
+| `wbuild task --list` | 列出任务及其平台过滤结果 |
+| `wbuild list` | 列出目标、种类、源码与任务 |
 | `wbuild configure` | 打印已解析配置，不执行构建 |
 | `wbuild doctor` | 显示配置路径与检测到的工具链 |
 | `wbuild cache stats` | 查看缓存对象数与总字节 |

@@ -31,12 +31,13 @@ cargo test
 # 只运行某个模块的测试
 cargo test config
 cargo test engine
+cargo test task
 
 # 文档示例（如有 rustdoc 测试）
 cargo test --doc
 ```
 
-WBuild 自身的测试位于 `tests/*.rs` 与各模块内的 `#[cfg(test)]` 模块（如 `config.rs` 中的配置解析、profile 继承、循环检测等测试）。
+WBuild 自身的测试位于 `tests/*.rs` 与各模块内的 `#[cfg(test)]` 模块（如 `config.rs` 中的配置解析、profile 继承、循环检测，`task.rs` 中的平台别名、变量插值与依赖排序等测试）。
 
 ## 代码风格
 

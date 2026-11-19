@@ -33,6 +33,7 @@ Finished 5 built in 514ms
 - **多目标**
 - **工具链管理**
 - **灵活的自定义步骤**
+- **声明式任务**：`[task.<name>]` 里的 shell 任务，带依赖排序、平台过滤与变量插值
 - **跨平台**
 
 ## 安装
@@ -65,8 +66,9 @@ wbuild build -p release     # 优化构建
 | `wbuild rebuild [TARGET...]` | 先清理再构建 |
 | `wbuild run [TARGET] -- [ARGS...]` | 构建后运行可执行产物；`custom` 目标则先构建其 `links`，再运行 `program + args`，`--` 之后的参数原样传入 |
 | `wbuild test [TARGET...]` | 构建并运行所有 `test = true` 的目标 |
+| `wbuild task [NAME...] [--list] [--dry-run] [-- ARGS...]` | 运行 `[task.<name>]` 声明的 shell 任务，按 `deps` 排序；`--list` 只列出不执行 |
 | `wbuild clean [--all]` | 删除输出目录；`--all` 同时删除状态、哈希索引与缓存 |
-| `wbuild list` | 列出目标与依赖 |
+| `wbuild list` | 列出目标、依赖与任务 |
 | `wbuild configure` | 打印解析后的 profile、路径与目标，不执行构建 |
 | `wbuild profile` | 读取 `.wbuild/timings.json`，列出最慢的步骤 |
 | `wbuild cache [stats\|clean\|dir]` | 查看缓存统计、清空缓存或打印缓存目录 |
@@ -102,9 +104,49 @@ all 1 test target(s) passed
 
 没有标记任何 `test = true` 时，`wbuild test` 会给出明确错误。
 
+## 任务
+
+构建目标只描述"如何编译"，其余工作（格式化、打包、部署）用 `[task.<name>]` 声明。任务是 shell 命令行序列，按 `deps` 排序执行，并支持平台过滤与变量插值：
+
+```toml
+[vars]
+PREFIX = "dist"
+
+[task.fmt]
+desc = "格式化源码"
+cmd = "cargo fmt --all"
+
+[task.package]
+desc = "打包发布产物"
+deps = ["fmt"]
+platforms = ["unix"]                # 这些命令需要 POSIX shell，Windows 上自动跳过
+cmd = [
+  "wbuild build -p release",
+  "mkdir -p $PREFIX",
+  "cp build/release/app $PREFIX/",
+]
+```
+
+```console
+$ wbuild task package
+WBuild 0.1.1  |  tasks  |  2 task(s)  |  linux/amd64
+
+[1/2] fmt 格式化源码
+      $ cargo fmt --all
+
+[2/2] package 打包发布产物
+      $ wbuild build -p release
+      ...
+Finished 2 task(s) in 1.24s
+```
+
+- `platforms`：`windows`、`linux`、`macos`、`unix`，可加架构如 `linux/amd64`；留空表示所有平台。
+- 变量：`$NAME` 或 `${NAME}`，查找顺序为任务 `vars` > 任务 `env` > 项目 `[vars]` > 项目 `[env]` > `$OS`/`$ARCH`/`$ARGS` > 系统环境变量；`$$` 表示字面量 `$`。
+- `wbuild task` 不带参数时运行当前平台上所有任务；`--list` 只列出，`--dry-run` 只打印命令，`--` 之后的参数会作为 `$ARGS` 传给命令。
+
 ## 架构
 
-WBuild 由 `cli`、`config`、`toolchain`、`plan`、`graph`、`exec`、`state`、`cache`、`hash`、`depfile`、`engine`、`watch`、`util` 等模块组成，详见：[架构](docs/architecture.md)。
+WBuild 由 `cli`、`config`、`toolchain`、`plan`、`graph`、`exec`、`state`、`cache`、`hash`、`depfile`、`engine`、`task`、`watch`、`util` 等模块组成，详见：[架构](docs/architecture.md)。
 
 ## 基准测试
 
