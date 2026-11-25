@@ -1,5 +1,5 @@
-﻿"tool","cold_ms","noop_ms","incremental_ms"
-"Make","4008.1","205.2","456.1"
-"Ninja","4092.1","30.6","321.4"
-"CMake+Ninja","4317.5","385.8","714.2"
-"WBuild","4013.2","77.2","186.5"
+tool,cold_ms,noop_ms,incremental_ms
+Make,899.9,37.2,106.1
+Ninja,843.2,5.9,87.3
+CMake+Ninja,856.0,30.1,109.5
+WBuild,829.7,7.7,31.6

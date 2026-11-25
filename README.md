@@ -152,10 +152,10 @@ WBuild 由 `cli`、`config`、`toolchain`、`plan`、`graph`、`exec`、`state`�
 
 | 工具 | 冷构建 | 无改动重建 | 单文件增量 |
 | --- | ---: | ---: | ---: |
-| Make | 4008 ms | 205 ms | 456 ms |
-| Ninja | 4092 ms | 31 ms | 321 ms |
-| CMake + Ninja | 4318 ms | 386 ms | 714 ms |
-| **WBuild** | **4013 ms** | **77 ms** | **187 ms** |
+| Make | 900 ms | 37 ms | 106 ms |
+| Ninja | 843 ms | 6 ms | 87 ms |
+| CMake + Ninja | 856 ms | 30 ms | 110 ms |
+| **WBuild** | **830 ms** | **8 ms** | **32 ms** |
 
 详见：[基准测试](docs/benchmarks.md)。
 
