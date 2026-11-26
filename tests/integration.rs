@@ -576,9 +576,13 @@ cmd = "echo $GREETING $NAME $SCOPE $OS/$ARCH $$LITERAL"
     let text = stdout(&out);
     assert!(text.contains("hi wbuild project"), "vars missing:\n{text}");
     assert!(text.contains("$LITERAL"), "`$$` was not escaped:\n{text}");
-    let host = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    let host = format!(
+        "{}/{}",
+        wbuild::task::normalize_os(std::env::consts::OS),
+        wbuild::task::normalize_arch(std::env::consts::ARCH)
+    );
     assert!(
-        text.contains(&host.replace("x86_64", "amd64")),
+        text.contains(&host),
         "`$OS/$ARCH` did not expand to the host ({host}):\n{text}"
     );
 }
