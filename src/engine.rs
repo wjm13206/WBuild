@@ -14,7 +14,7 @@ use crate::cache::Cache;
 use crate::config::{Kind, LoadedConfig, Target};
 use crate::exec::{self, ExecContext, ExecOptions, StepOutcome, StepStatus};
 use crate::hash::FileHasher;
-use crate::plan::{Plan, Planner, StepKind};
+use crate::plan::{tool_needs, Plan, Planner, StepKind};
 use crate::state::{now_unix, BuildLock, State, StepRecord};
 use crate::toolchain::Toolchain;
 use crate::util;
@@ -95,7 +95,12 @@ pub fn build(loaded: &LoadedConfig, req: &BuildRequest) -> Result<BuildSummary> 
     let state_path = state_dir.join("state.json");
     let mut state = State::load(&state_path)?;
 
-    let toolchain = Toolchain::detect_cached(&loaded.config.compiler, &loaded.root, &state_dir)?;
+    let toolchain = Toolchain::detect_cached_for(
+        &loaded.config.compiler,
+        &loaded.root,
+        &state_dir,
+        tool_needs(loaded),
+    )?;
     let plan = Planner::build(loaded, &profile, &toolchain, &req.targets)?;
 
     let jobs = req.jobs.unwrap_or(loaded.config.build.jobs);

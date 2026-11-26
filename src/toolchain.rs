@@ -74,6 +74,42 @@ impl Tool {
     }
 }
 
+/// Which optional tools a project actually needs.
+///
+/// Detecting a tool that no target can use costs a `PATH` scan (and a version
+/// probe on first use), so the engine only looks for what the configuration can
+/// possibly invoke. `cc` is always detected because the linker defaults to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolNeeds {
+    pub cxx: bool,
+    pub asm: bool,
+    pub ar: bool,
+    pub rustc: bool,
+}
+
+impl ToolNeeds {
+    pub const ALL: Self = Self {
+        cxx: true,
+        asm: true,
+        ar: true,
+        rustc: true,
+    };
+
+    /// Mark everything `other` needs as needed as well.
+    pub fn merge(&mut self, other: Self) {
+        self.cxx |= other.cxx;
+        self.asm |= other.asm;
+        self.ar |= other.ar;
+        self.rustc |= other.rustc;
+    }
+}
+
+impl Default for ToolNeeds {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Toolchain {
     pub cc: Option<Tool>,
@@ -92,7 +128,7 @@ pub struct Toolchain {
 
 impl Toolchain {
     pub fn detect(compiler: &Compiler, root: &Path) -> Result<Self> {
-        Self::detect_with(compiler, root, None)
+        Self::detect_with(compiler, root, None, ToolNeeds::ALL)
     }
 
     /// Like [`Toolchain::detect`], but memoizes compiler versions in `state_dir`.
@@ -102,10 +138,26 @@ impl Toolchain {
     /// results are cached against (path, mtime, size) and revalidated with a
     /// single stat per tool.
     pub fn detect_cached(compiler: &Compiler, root: &Path, state_dir: &Path) -> Result<Self> {
-        Self::detect_with(compiler, root, Some(state_dir))
+        Self::detect_cached_for(compiler, root, state_dir, ToolNeeds::ALL)
     }
 
-    fn detect_with(compiler: &Compiler, root: &Path, cache_dir: Option<&Path>) -> Result<Self> {
+    /// Detect only the tools selected by `needs`; the remaining entries stay
+    /// `None` and never trigger a `PATH` lookup.
+    pub fn detect_cached_for(
+        compiler: &Compiler,
+        root: &Path,
+        state_dir: &Path,
+        needs: ToolNeeds,
+    ) -> Result<Self> {
+        Self::detect_with(compiler, root, Some(state_dir), needs)
+    }
+
+    fn detect_with(
+        compiler: &Compiler,
+        root: &Path,
+        cache_dir: Option<&Path>,
+        needs: ToolNeeds,
+    ) -> Result<Self> {
         let extra: Vec<PathBuf> = compiler
             .extra_paths
             .iter()
@@ -134,30 +186,42 @@ impl Toolchain {
             &mut probes,
             &mut used,
         );
-        let cxx_path = resolver.resolve(
-            "cxx",
-            &compiler.cxx,
-            "WBUILD_CXX",
-            &cxx_candidates(target.as_deref()),
-            &mut probes,
-            &mut used,
-        );
-        let asm_path = resolver.resolve(
-            "asm",
-            &compiler.asm,
-            "WBUILD_ASM",
-            &["nasm".to_string()],
-            &mut probes,
-            &mut used,
-        );
-        let rustc_path = resolver.resolve(
-            "rustc",
-            &compiler.rustc,
-            "WBUILD_RUSTC",
-            &["rustc".to_string()],
-            &mut probes,
-            &mut used,
-        );
+        let cxx_path = if needs.cxx {
+            resolver.resolve(
+                "cxx",
+                &compiler.cxx,
+                "WBUILD_CXX",
+                &cxx_candidates(target.as_deref()),
+                &mut probes,
+                &mut used,
+            )
+        } else {
+            None
+        };
+        let asm_path = if needs.asm {
+            resolver.resolve(
+                "asm",
+                &compiler.asm,
+                "WBUILD_ASM",
+                &["nasm".to_string()],
+                &mut probes,
+                &mut used,
+            )
+        } else {
+            None
+        };
+        let rustc_path = if needs.rustc {
+            resolver.resolve(
+                "rustc",
+                &compiler.rustc,
+                "WBUILD_RUSTC",
+                &["rustc".to_string()],
+                &mut probes,
+                &mut used,
+            )
+        } else {
+            None
+        };
         let linker_path = if compiler.linker == "auto" {
             None
         } else {
@@ -252,31 +316,48 @@ impl Toolchain {
         };
 
         // The archiver choice depends on the compiler family, so it is resolved
-        // after the C compiler has been identified.
+        // after the C compiler has been identified. Projects without archive
+        // targets never need it.
         let mut ar = None;
-        let ar_role = format!(
-            "ar-{}",
-            cc.as_ref().map(|t| t.family.as_str()).unwrap_or("auto")
-        );
-        if compiler.ar == "auto" {
-            let family = cc.as_ref().map(|t| t.family);
-            let candidates: Vec<String> = match family {
-                Some(Family::Msvc) => vec!["lib".to_string()],
-                _ => {
-                    let mut v = Vec::new();
-                    if let Some(triple) = &target {
-                        v.push(format!("{triple}-ar"));
+        if needs.ar {
+            let ar_role = format!(
+                "ar-{}",
+                cc.as_ref().map(|t| t.family.as_str()).unwrap_or("auto")
+            );
+            if compiler.ar == "auto" {
+                let family = cc.as_ref().map(|t| t.family);
+                let candidates: Vec<String> = match family {
+                    Some(Family::Msvc) => vec!["lib".to_string()],
+                    _ => {
+                        let mut v = Vec::new();
+                        if let Some(triple) = &target {
+                            v.push(format!("{triple}-ar"));
+                        }
+                        v.push("ar".to_string());
+                        v.push("llvm-ar".to_string());
+                        v
                     }
-                    v.push("ar".to_string());
-                    v.push("llvm-ar".to_string());
-                    v
+                };
+                if let Some(path) = resolver.resolve(
+                    &ar_role,
+                    "auto",
+                    "WBUILD_AR",
+                    &candidates,
+                    &mut probes,
+                    &mut used,
+                ) {
+                    let (family, version) = lookup_or_probe(&path, &cache, &mut probes, &mut used);
+                    ar = Some(Tool {
+                        path,
+                        family,
+                        version,
+                    });
                 }
-            };
-            if let Some(path) = resolver.resolve(
+            } else if let Some(path) = resolver.resolve(
                 &ar_role,
-                "auto",
+                &compiler.ar,
                 "WBUILD_AR",
-                &candidates,
+                &[],
                 &mut probes,
                 &mut used,
             ) {
@@ -287,31 +368,24 @@ impl Toolchain {
                     version,
                 });
             }
-        } else if let Some(path) = resolver.resolve(
-            &ar_role,
-            &compiler.ar,
-            "WBUILD_AR",
-            &[],
-            &mut probes,
-            &mut used,
-        ) {
-            let (family, version) = lookup_or_probe(&path, &cache, &mut probes, &mut used);
-            ar = Some(Tool {
-                path,
-                family,
-                version,
-            });
         }
 
         if let Some(dir) = cache_dir {
+            // Merge into the on-disk cache instead of replacing it: a run with
+            // fewer `needs` (e.g. a per-target override) must not evict tools
+            // that the next run still wants to reuse.
+            let mut tools = cache.tools.clone();
+            for (key, tool) in used {
+                tools.insert(key, tool);
+            }
+            let mut resolved = cache.resolved.clone();
+            for (key, path) in &resolver.resolved {
+                resolved.insert(key.clone(), util::path_key(path));
+            }
             let next = ToolCache {
                 version: CACHE_VERSION,
-                tools: used,
-                resolved: resolver
-                    .resolved
-                    .iter()
-                    .map(|(key, path)| (key.clone(), util::path_key(path)))
-                    .collect(),
+                tools,
+                resolved,
             };
             // Revalidated entries are byte-for-byte identical, so an up-to-date
             // toolchain should not rewrite the cache file on every build.

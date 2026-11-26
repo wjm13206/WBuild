@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 
 use crate::config::{Compiler, Kind, LoadedConfig, OptLevel, ResolvedProfile, Target};
 use crate::graph::Dag;
-use crate::toolchain::{object_extension, triple_os, Family, Tool, Toolchain};
+use crate::toolchain::{object_extension, triple_os, Family, Tool, ToolNeeds, Toolchain};
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,8 +211,13 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let compiler = compiler_for(self.loaded, target)?;
-            let toolchain = Toolchain::detect_cached(&compiler, &self.loaded.root, &state_dir)
-                .with_context(|| format!("target `{name}`: cannot detect toolchain"))?;
+            let toolchain = Toolchain::detect_cached_for(
+                &compiler,
+                &self.loaded.root,
+                &state_dir,
+                tool_needs_for_target(target),
+            )
+            .with_context(|| format!("target `{name}`: cannot detect toolchain"))?;
             self.overrides.insert(name.clone(), toolchain);
         }
         Ok(())
@@ -1229,7 +1234,6 @@ impl<'a> Planner<'a> {
         let cargo = util::find_program("cargo", &extra_paths).with_context(|| {
             "no `cargo` found on PATH; install the Rust toolchain or add it to `compiler.extra_paths`"
         })?;
-        let cargo_version = probe_version(&cargo);
 
         let release = self.profile.name == "release" || self.profile.opt != OptLevel::O0;
         let artifact = cargo_artifact(&cargo, &manifest, name, target, release, self)?;
@@ -1327,7 +1331,6 @@ impl<'a> Planner<'a> {
             is_linkable_output(&output),
             &[],
         )?;
-        let _ = cargo_version;
         Ok((build_id, copy_id, output))
     }
 
@@ -1672,6 +1675,63 @@ pub(crate) fn compiler_for(loaded: &LoadedConfig, target: &Target) -> Result<Com
     Ok(compiler)
 }
 
+/// Tools the planner may invoke for `target`, derived from its kind and source
+/// patterns. Source patterns whose language cannot be determined without
+/// globbing (directories, `*` without an extension, unknown suffixes) ask for
+/// both the C++ and assembly tools so detection stays conservative.
+pub(crate) fn tool_needs_for_target(target: &Target) -> ToolNeeds {
+    let mut needs = ToolNeeds {
+        cxx: false,
+        asm: false,
+        ar: false,
+        rustc: false,
+    };
+    match target.kind {
+        Kind::Rust => needs.rustc = true,
+        Kind::Staticlib => needs.ar = true,
+        Kind::Cargo | Kind::Custom => return needs,
+        _ => {}
+    }
+    for pattern in &target.sources {
+        match language_hint(pattern) {
+            Some(Lang::Cxx) => needs.cxx = true,
+            Some(Lang::AsmNasm) => needs.asm = true,
+            Some(Lang::Rust) => needs.rustc = true,
+            Some(Lang::C) | Some(Lang::AsmGas) => {}
+            None => {
+                needs.cxx = true;
+                needs.asm = true;
+            }
+        }
+    }
+    needs
+}
+
+/// Union of the tools every target in the configuration might use.
+///
+/// This deliberately ignores the command-line target selection: the toolchain
+/// fingerprint must not change between `wbuild build app` and `wbuild build`,
+/// or unrelated steps would be recompiled.
+pub(crate) fn tool_needs(loaded: &LoadedConfig) -> ToolNeeds {
+    let mut needs = ToolNeeds {
+        cxx: false,
+        asm: false,
+        ar: false,
+        rustc: false,
+    };
+    for target in loaded.config.target.values() {
+        needs.merge(tool_needs_for_target(target));
+    }
+    needs
+}
+
+/// Best-effort language of a `sources` pattern without touching the file
+/// system. Returns `None` when the pattern does not end in a known extension.
+fn language_hint(pattern: &str) -> Option<Lang> {
+    let ext = Path::new(pattern).extension()?;
+    language_of(&Path::new("source").with_extension(ext))
+}
+
 fn derive_cxx(cc: &str) -> String {
     if let Some(prefix) = cc.strip_suffix("gcc") {
         format!("{prefix}g++")
@@ -1958,17 +2018,6 @@ pub(crate) fn resolve_program(
 
 fn has_glob_meta(pattern: &str) -> bool {
     pattern.contains('*') || pattern.contains('?') || pattern.contains('[')
-}
-
-fn probe_version(program: &Path) -> String {
-    use std::ffi::OsStr;
-    if let Ok(output) = util::run_capture(program, &[OsStr::new("--version")], None) {
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-        if let Some(line) = text.lines().find(|l| !l.trim().is_empty()) {
-            return line.trim().to_string();
-        }
-    }
-    "unknown".to_string()
 }
 
 fn cargo_inputs(manifest: &Path) -> Vec<PathBuf> {

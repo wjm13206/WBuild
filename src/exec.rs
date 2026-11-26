@@ -189,10 +189,13 @@ where
 }
 
 fn effective_jobs(requested: usize, total: usize) -> usize {
-    let detected = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let jobs = if requested == 0 { detected } else { requested };
+    let jobs = if requested == 0 {
+        thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    } else {
+        requested
+    };
     jobs.clamp(1, total.max(1))
 }
 
