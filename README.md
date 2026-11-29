@@ -21,8 +21,8 @@ cargo build --release
 wbuild init myapp
 cd myapp
 wbuild build
-./build/debug/app          # Windows: build\debug\app.exe
-wbuild build -p release     # 优化构建
+./build/debug/app       
+wbuild build -p release    
 ```
 
 `wbuild init` 会生成一个可立即构建的 C 项目骨架（`wbuild.toml` + `src/main.c`）。
