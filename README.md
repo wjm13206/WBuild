@@ -74,6 +74,7 @@ wbuild build -p release     # 优化构建
 | `wbuild cache [stats\|clean\|dir]` | 查看缓存统计、清空缓存或打印缓存目录 |
 | `wbuild doctor` | 显示配置路径与检测到的工具链 |
 | `wbuild graph [-o out.dot]` | 输出 Graphviz DOT 构建图 |
+| `wbuild compdb [-o FILE] [TARGET...]` | 生成 clangd 使用的 `compile_commands.json`；`-o -` 输出到标准输出 |
 | `wbuild watch` | 轮询源文件并自动重建（500ms） |
 | `wbuild version` | 打印版本与宿主平台 |
 | `wbuild init [DIR] [--name N] [--force]` | 生成项目骨架 |

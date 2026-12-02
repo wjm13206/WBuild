@@ -589,6 +589,85 @@ fn escape_dot(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Destination for the `compdb` database.
+pub enum CompdbSink {
+    /// `compile_commands.json` in the project root.
+    Default,
+    /// Standard output, so the database can be piped into other tools.
+    Stdout,
+    File(PathBuf),
+}
+
+#[derive(Serialize)]
+struct CompileCommand {
+    directory: String,
+    file: String,
+    output: String,
+    arguments: Vec<String>,
+}
+
+/// Emit a `compile_commands.json` database for clangd and similar tools.
+///
+/// Only compilation steps are exported. The plan already knows the exact
+/// compiler, flags and working directory of every translation unit, so the
+/// database is derived without running any build step.
+pub fn compdb(
+    loaded: &LoadedConfig,
+    profile: Option<&str>,
+    targets: &[String],
+    sink: CompdbSink,
+) -> Result<()> {
+    let profile = loaded.profile(profile)?;
+    let toolchain = Toolchain::detect(&loaded.config.compiler, &loaded.root)?;
+    let plan = Planner::build(loaded, &profile, &toolchain, targets)?;
+
+    let mut entries: Vec<CompileCommand> = plan
+        .steps
+        .iter()
+        .filter(|step| {
+            matches!(
+                step.kind,
+                StepKind::CCompile | StepKind::CxxCompile | StepKind::AsmCompile
+            )
+        })
+        .filter_map(|step| {
+            // A compile step has exactly one input: its translation unit.
+            let source = step.inputs.first()?;
+            let mut arguments = Vec::with_capacity(step.args.len() + 1);
+            arguments.push(step.program.display().to_string());
+            arguments.extend(step.args.iter().cloned());
+            Some(CompileCommand {
+                directory: step.workdir.display().to_string(),
+                file: source.display().to_string(),
+                output: step.output.display().to_string(),
+                arguments,
+            })
+        })
+        .collect();
+
+    entries.sort_by(|a, b| (&a.file, &a.output).cmp(&(&b.file, &b.output)));
+    entries.dedup_by(|a, b| a.file == b.file && a.output == b.output && a.arguments == b.arguments);
+
+    let mut body = serde_json::to_string_pretty(&entries)?;
+    body.push('\n');
+
+    match sink {
+        CompdbSink::Stdout => print!("{body}"),
+        CompdbSink::Default => {
+            let path = loaded.root.join("compile_commands.json");
+            write_compdb(&path, &body, entries.len())?;
+        }
+        CompdbSink::File(path) => write_compdb(&path, &body, entries.len())?,
+    }
+    Ok(())
+}
+
+fn write_compdb(path: &Path, body: &str, count: usize) -> Result<()> {
+    util::atomic_write(path, body.as_bytes())?;
+    println!("wrote {count} compile command(s) to {}", path.display());
+    Ok(())
+}
+
 pub fn init(directory: &Path, name: Option<&str>, force: bool) -> Result<()> {
     let dir = util::abs_path(&util::current_dir(), directory);
     fs::create_dir_all(&dir)?;

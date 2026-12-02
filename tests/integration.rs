@@ -318,6 +318,78 @@ fn inspection_commands_report_state() {
 }
 
 #[test]
+fn compdb_exports_compile_commands() {
+    if !have_cc() {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    }
+    let dir = c_project();
+
+    let out = run(dir.path(), &["compdb"]);
+    assert!(out.status.success(), "compdb failed: {}", stderr(&out));
+    let path = dir.path().join("compile_commands.json");
+    let text = fs::read_to_string(&path).expect("compile_commands.json was not written");
+    assert!(
+        stdout(&out).contains("wrote 2 compile command(s)"),
+        "unexpected output:\n{}",
+        stdout(&out)
+    );
+
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    assert_eq!(entries.len(), 2, "one entry per translation unit:\n{text}");
+
+    let mut names = Vec::new();
+    for entry in &entries {
+        let directory = Path::new(entry["directory"].as_str().unwrap());
+        assert!(directory.is_absolute(), "directory must be absolute");
+
+        let file = Path::new(entry["file"].as_str().unwrap());
+        assert!(file.is_absolute(), "file must be absolute");
+        assert!(
+            file.starts_with(directory),
+            "{} is not below {}",
+            file.display(),
+            directory.display()
+        );
+        let name = file.file_name().unwrap().to_string_lossy().to_string();
+        names.push(name.clone());
+
+        let output = Path::new(entry["output"].as_str().unwrap());
+        assert!(output.is_absolute(), "output must be absolute");
+
+        let arguments: Vec<&str> = entry["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert!(!arguments.is_empty(), "empty argument list");
+        assert!(
+            arguments.iter().any(|a| a.ends_with(name.as_str())),
+            "command does not mention {name}: {arguments:?}"
+        );
+        assert!(
+            arguments.iter().any(|a| a.starts_with("-I") || a.starts_with("/I")),
+            "command has no include path: {arguments:?}"
+        );
+    }
+    names.sort();
+    assert_eq!(names, vec!["main.c", "value.c"]);
+
+    // `-o -` must stay machine readable: no status line on stdout.
+    let piped = run(dir.path(), &["compdb", "-o", "-"]);
+    assert!(piped.status.success(), "{}", stderr(&piped));
+    let parsed: serde_json::Value = serde_json::from_str(&stdout(&piped))
+        .expect("stdout must contain nothing but the JSON database");
+    assert_eq!(parsed.as_array().unwrap().len(), 2);
+
+    // A custom destination is honoured.
+    let custom = run(dir.path(), &["compdb", "-o", "build/compdb.json"]);
+    assert!(custom.status.success(), "{}", stderr(&custom));
+    assert!(dir.path().join("build/compdb.json").is_file());
+}
+
+#[test]
 fn generated_sources_are_built_before_consumers() {
     if !have_cc() {
         eprintln!("skipping: no C compiler on PATH");

@@ -122,6 +122,23 @@ WBuild 0.1.0
 
 输出构建步骤的 Graphviz DOT 图（`rankdir=LR`，节点为步骤，边为依赖）。`-o FILE` 将图写入文件，否则打印到标准输出。
 
+### compdb
+
+```
+wbuild compdb [TARGET...] [-o FILE]
+```
+
+导出编辑器工具（clangd、clang-tidy 等）使用的 `compile_commands.json`，**不执行任何构建步骤**。默认写入项目根目录的 `compile_commands.json`；`-o FILE` 写入指定文件，`-o -` 输出到标准输出（便于管道处理）。省略目标时导出全部目标。
+
+每个条目包含四个字段：
+
+- `directory`：编译时的工作目录；
+- `file`：源文件绝对路径；
+- `output`：目标文件绝对路径；
+- `arguments`：完整的参数数组（程序名在首位），避免 shell 引号带来的歧义。
+
+只导出 C/C++/汇编编译步骤，归档与链接步骤不会出现。profile 影响参数，例如 `-p release` 会带上优化选项。
+
 ### run
 
 ```

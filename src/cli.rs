@@ -1,6 +1,6 @@
 //! Command line interface.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -64,6 +64,8 @@ pub enum Commands {
     Doctor,
     /// Emit the build step graph in Graphviz DOT format.
     Graph(GraphArgs),
+    /// Export `compile_commands.json` for clangd and other editor tooling.
+    Compdb(CompdbArgs),
     /// Watch sources and rebuild on change.
     Watch(BuildArgs),
     /// Build a target and run its executable, forwarding trailing arguments.
@@ -152,6 +154,17 @@ pub struct CacheArgs {
 pub struct GraphArgs {
     /// Write the graph to a file instead of stdout.
     #[arg(short = 'o', long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct CompdbArgs {
+    /// Targets to include (default: all).
+    pub targets: Vec<String>,
+
+    /// Write to this file instead of `compile_commands.json` in the project
+    /// root; `-` prints the database to stdout.
+    #[arg(short = 'o', long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 }
 
@@ -283,6 +296,19 @@ pub fn run(cli: Cli) -> Result<i32> {
                 .as_ref()
                 .map(|p| util::abs_path(&util::current_dir(), p));
             engine::graph(&loaded, cli.profile.as_deref(), output.as_deref())?;
+            Ok(0)
+        }
+        Commands::Compdb(args) => {
+            let loaded = load(&cli)?;
+            let sink = match args.output.as_deref() {
+                None => engine::CompdbSink::Default,
+                Some(path) if path == Path::new("-") => engine::CompdbSink::Stdout,
+                Some(path) => {
+                    let path = util::abs_path(&util::current_dir(), path);
+                    engine::CompdbSink::File(path)
+                }
+            };
+            engine::compdb(&loaded, cli.profile.as_deref(), &args.targets, sink)?;
             Ok(0)
         }
     }
