@@ -236,6 +236,7 @@ cflags = ["-fsanitize=address"]
 | `links` | `array[string]` | `[]` | 依赖的其他 WBuild 目标名称 |
 | `libs` | `array[string]` | `[]` | 系统库，如 `["m", "pthread"]` |
 | `lib_dirs` | `array[string]` | `[]` | 库搜索目录 |
+| `pkg_config` | `array[string]` | `[]` | `pkg-config` 包名，编译加 `--cflags`、链接加 `--libs` |
 | `cxx_std` | `string?` | `null` | C++ 标准，如 `"17"` |
 | `output` | `string?` | `null` | 显式产物名称或路径 |
 | `target` | `string?` | `null` | 每目标目标三元组覆盖 |
@@ -246,6 +247,15 @@ cflags = ["-fsanitize=address"]
 | `asm_format` | `string?` | `null` | NASM 输出格式（`elf64`、`win64`、`macho64`、`bin` …） |
 | `env` | `map[string,string]` | `{}` | 步骤执行时的环境变量 |
 | `test` | `bool` | `false` | 标记为测试目标，`wbuild test` 会运行它 |
+
+`pkg_config` 把包名交给 `pkg-config`：编译步骤追加 `--cflags` 的输出，链接步骤追加 `--libs` 的输出。结果会进入命令指纹，因此升级系统库后会自动重建。只支持 gcc/clang 工具链（MSVC 会直接报错），且只适用于 C/C++/object 目标；`staticlib` 只使用其中的编译标志。用环境变量 `PKG_CONFIG` 可以指定别的可执行文件，交叉编译时通常指向工具链自带的 wrapper。
+
+```toml
+[target.gui]
+kind = "exe"
+sources = ["src/*.c"]
+pkg_config = ["gtk+-3.0", "libcurl"]
+```
 
 ### 类型特有字段
 
@@ -269,6 +279,8 @@ cflags = ["-fsanitize=address"]
 - `target \`{name}\`: \`sources\` must not be empty` — `object` 以及所有非 custom 目标都需要 `sources`。
 - `target \`{name}\`: kind "cargo" requires \`manifest\``
 - `target \`{name}\`: kind "rust" requires exactly one source file (the crate root)`
+- `target \`{name}\`: invalid \`pkg_config\` package \`{package}\` (expected a name such as "gtk+-3.0")` — 包名不能为空、不能以 `-` 开头、不能含空白。
+- `target \`{name}\`: \`pkg_config\` is only supported for C, C++ and object targets` — `rust`/`cargo`/`custom` 目标不能使用。
 
 ### 可运行目标
 

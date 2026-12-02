@@ -11,11 +11,16 @@ fn wbuild() -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    wbuild()
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("failed to run wbuild")
+    run_env(dir, args, &[])
+}
+
+fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut cmd = wbuild();
+    cmd.current_dir(dir).args(args);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.output().expect("failed to run wbuild")
 }
 
 fn stdout(out: &Output) -> String {
@@ -774,4 +779,88 @@ cmd = "echo marker-only"
     let out = run(dir.path(), &["task", "only"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&out).contains("marker-only"));
+}
+
+#[test]
+fn pkg_config_is_rejected_for_non_c_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("wbuild.toml"),
+        r#"[project]
+name = "pkgdemo"
+
+[target.lib]
+kind = "rust"
+sources = ["src/lib.rs"]
+pkg_config = ["glib-2.0"]
+"#,
+    );
+    write(&dir.path().join("src/lib.rs"), "");
+
+    let out = run(dir.path(), &["list"]);
+    let err = stderr(&out);
+    assert!(!out.status.success(), "expected a configuration error");
+    assert!(err.contains("pkg_config"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pkg_config_flags_reach_compile_and_link() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !have_cc() {
+        eprintln!("skipping: no C compiler detected");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("fake-pkg-config.sh");
+    write(
+        &fake,
+        "#!/bin/sh\ncase \"$1\" in\n  --cflags) echo -DFAKE_PKG=1 ;;\n  --libs) echo -L/nowhere -lfake ;;\nesac\n",
+    );
+    let mut perms = fs::metadata(&fake).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake, perms).unwrap();
+
+    write(
+        &dir.path().join("wbuild.toml"),
+        r#"[project]
+name = "pkgdemo"
+
+[target.app]
+kind = "exe"
+sources = ["src/main.c"]
+pkg_config = ["fake"]
+"#,
+    );
+    write(
+        &dir.path().join("src/main.c"),
+        "int main(void) { return 0; }\n",
+    );
+
+    let out = run_env(
+        dir.path(),
+        &["build", "--dry-run", "--print-commands"],
+        &[("PKG_CONFIG", fake.to_str().unwrap())],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("-DFAKE_PKG=1"),
+        "compile flags missing:\n{text}"
+    );
+    assert!(text.contains("-L/nowhere"), "link flags missing:\n{text}");
+    assert!(text.contains("-lfake"), "link flags missing:\n{text}");
+
+    // A missing pkg-config executable must name the environment variable that
+    // can redirect it.
+    let missing = dir.path().join("no-such-pkg-config");
+    let out = run_env(
+        dir.path(),
+        &["build", "--dry-run"],
+        &[("PKG_CONFIG", missing.to_str().unwrap())],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("PKG_CONFIG"), "{}", stderr(&out));
 }

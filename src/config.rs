@@ -566,6 +566,10 @@ pub struct Target {
     pub libs: Vec<String>,
     #[serde(default)]
     pub lib_dirs: Vec<String>,
+    /// `pkg-config` packages whose flags are added to this target's compile
+    /// (`--cflags`) and link (`--libs`) steps, e.g. `["gtk+-3.0"]`.
+    #[serde(default)]
+    pub pkg_config: Vec<String>,
     /// C++ standard, e.g. `"17"`.
     pub cxx_std: Option<String>,
     /// Explicit artifact name or path.
@@ -629,6 +633,7 @@ impl Default for Target {
             links: Vec::new(),
             libs: Vec::new(),
             lib_dirs: Vec::new(),
+            pkg_config: Vec::new(),
             cxx_std: None,
             output: None,
             target: None,
@@ -663,6 +668,24 @@ impl Target {
             if dep == name {
                 bail!("target `{name}` cannot link to itself");
             }
+        }
+        for package in &self.pkg_config {
+            if package.trim().is_empty()
+                || package.starts_with('-')
+                || package.contains(char::is_whitespace)
+            {
+                bail!(
+                    "target `{name}`: invalid `pkg_config` package `{package}` \
+                     (expected a name such as \"gtk+-3.0\")"
+                );
+            }
+        }
+        if !self.pkg_config.is_empty()
+            && matches!(self.kind, Kind::Rust | Kind::Cargo | Kind::Custom)
+        {
+            bail!(
+                "target `{name}`: `pkg_config` is only supported for C, C++ and object targets"
+            );
         }
         match self.kind {
             Kind::Custom => {

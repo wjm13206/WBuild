@@ -20,6 +20,7 @@ pub mod engine;
 pub mod exec;
 pub mod graph;
 pub mod hash;
+pub mod pkgconfig;
 pub mod plan;
 pub mod state;
 pub mod task;

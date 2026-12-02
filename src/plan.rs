@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 
 use crate::config::{Compiler, Kind, LoadedConfig, OptLevel, ResolvedProfile, Target};
 use crate::graph::Dag;
+use crate::pkgconfig;
 use crate::toolchain::{object_extension, triple_os, Family, Tool, ToolNeeds, Toolchain};
 use crate::util;
 
@@ -145,6 +146,7 @@ pub struct Planner<'a> {
     artifacts: BTreeMap<String, Artifact>,
     named: BTreeMap<String, Artifact>,
     overrides: BTreeMap<String, Toolchain>,
+    pkg_cache: BTreeMap<String, pkgconfig::Flags>,
     profile_dir: PathBuf,
 }
 
@@ -163,6 +165,7 @@ impl<'a> Planner<'a> {
             artifacts: BTreeMap::new(),
             named: BTreeMap::new(),
             overrides: BTreeMap::new(),
+            pkg_cache: BTreeMap::new(),
             profile_dir: loaded.out_dir.join(&profile.name),
         };
 
@@ -229,6 +232,22 @@ impl<'a> Planner<'a> {
 
     fn toolchain_fp(&self, name: &str) -> Option<String> {
         self.overrides.get(name).map(|tc| tc.fingerprint.clone())
+    }
+
+    /// Resolve `pkg-config` flags for one target. Target lists repeat often
+    /// (a library and every consumer of it), so results are memoized.
+    fn pkg_flags(&mut self, target_name: &str, target: &Target) -> Result<pkgconfig::Flags> {
+        if target.pkg_config.is_empty() {
+            return Ok(pkgconfig::Flags::default());
+        }
+        let key = target.pkg_config.join(" ");
+        if let Some(flags) = self.pkg_cache.get(&key) {
+            return Ok(flags.clone());
+        }
+        let flags = pkgconfig::query(&target.pkg_config)
+            .with_context(|| format!("target `{target_name}`: pkg_config"))?;
+        self.pkg_cache.insert(key, flags.clone());
+        Ok(flags)
     }
 
     fn target_order(&self) -> Result<Vec<String>> {
@@ -732,6 +751,13 @@ impl<'a> Planner<'a> {
                 source.display()
             );
         }
+        if family.is_msvc() && !target.pkg_config.is_empty() {
+            bail!(
+                "target `{target_name}`: `pkg_config` requires a gcc/clang toolchain \
+                 (MSVC does not understand pkg-config flags)"
+            );
+        }
+        let pkg = self.pkg_flags(target_name, target)?;
 
         let includes = self.include_dirs(target);
         let defines = self.defines(target);
@@ -765,6 +791,7 @@ impl<'a> Planner<'a> {
                 if self.profile.debug {
                     args.push("-g".into());
                 }
+                args.extend(pkg.cflags.iter().cloned());
                 args.extend(cflags);
             }
             _ if family.is_msvc() => {
@@ -821,6 +848,7 @@ impl<'a> Planner<'a> {
                 for def in &defines {
                     args.push(format!("-D{def}"));
                 }
+                args.extend(pkg.cflags.iter().cloned());
                 args.extend(cflags);
                 args.push("-MMD".into());
                 args.push("-MF".into());
@@ -951,6 +979,7 @@ impl<'a> Planner<'a> {
                         import_lib = Some(implib);
                     }
                 } else {
+                    let pkg = self.pkg_flags(name, target)?;
                     for input in &inputs {
                         args.push(self.arg(input));
                     }
@@ -970,6 +999,9 @@ impl<'a> Planner<'a> {
                     }
                     for lib in self.libs(target) {
                         args.push(format!("-l{lib}"));
+                    }
+                    for flag in &pkg.libs {
+                        args.push(flag.clone());
                     }
                     if os != "windows" {
                         for dir in dep_shared_dirs {
