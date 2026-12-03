@@ -864,3 +864,109 @@ pkg_config = ["fake"]
     assert!(!out.status.success());
     assert!(stderr(&out).contains("PKG_CONFIG"), "{}", stderr(&out));
 }
+
+#[test]
+fn keep_going_builds_independent_targets_after_failure() {
+    if !have_cc() {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("wbuild.toml"),
+        r#"[project]
+name = "keep-going"
+
+[target.bad]
+kind = "exe"
+sources = ["bad/*.c"]
+
+[target.good]
+kind = "exe"
+sources = ["good/*.c"]
+"#,
+    );
+    write(
+        &dir.path().join("bad/main.c"),
+        "#error \"this target is expected to fail\"\nint main(void) { return 0; }\n",
+    );
+    write(
+        &dir.path().join("good/main.c"),
+        "int main(void) { return 0; }\n",
+    );
+
+    let out = run(dir.path(), &["build", "-k"]);
+    assert!(
+        !out.status.success(),
+        "-k must still report the failure as a non-zero exit"
+    );
+    let good = dir
+        .path()
+        .join("build")
+        .join("debug")
+        .join(if cfg!(windows) { "good.exe" } else { "good" });
+    assert!(
+        good.is_file(),
+        "independent target was not built with -k:\n{}",
+        stdout(&out)
+    );
+    let text = stdout(&out);
+    assert!(
+        text.contains("step(s) failed"),
+        "missing failure summary:\n{text}"
+    );
+}
+
+#[test]
+fn cache_gc_enforces_a_size_budget() {
+    if !have_cc() {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("wbuild.toml"),
+        r#"[project]
+name = "gc"
+
+[target.app]
+kind = "exe"
+sources = ["src/*.c"]
+"#,
+    );
+    write(
+        &dir.path().join("src/main.c"),
+        "int main(void) { return 0; }\n",
+    );
+
+    let shared = dir.path().join("shared-cache");
+    let env = [("WBUILD_CACHE_DIR", shared.to_str().unwrap())];
+
+    let out = run_env(dir.path(), &["build"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // The env override moves the cache out of `.wbuild/cache`.
+    let dir_out = run_env(dir.path(), &["cache", "dir"], &env);
+    assert_eq!(
+        stdout(&dir_out).trim(),
+        shared.to_string_lossy().to_string()
+    );
+
+    // A zero budget evicts every object and prunes the index.
+    let gc = run_env(dir.path(), &["cache", "gc", "--max-size", "0"], &env);
+    assert!(gc.status.success(), "{}", stderr(&gc));
+    assert!(
+        stdout(&gc).contains("evicted"),
+        "missing eviction report:\n{}",
+        stdout(&gc)
+    );
+
+    // Everything is a miss again, and the project still rebuilds.
+    let out = run_env(dir.path(), &["build"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // Without a flag or `build.cache_max_size`, gc explains what to pass.
+    let out = run_env(dir.path(), &["cache", "gc"], &env);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--max-size"), "{}", stderr(&out));
+}

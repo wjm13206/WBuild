@@ -31,6 +31,9 @@ pub struct ExecOptions {
     pub print_commands: bool,
     pub explain: bool,
     pub no_cache: bool,
+    /// Keep scheduling independent steps after a failure; only the failed
+    /// step's dependents are left unbuilt.
+    pub keep_going: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +128,9 @@ where
         drop(res_tx);
 
         loop {
-            while !failed && running < jobs {
+            // With --keep-going a failure only blocks its own dependents: the
+            // other ready steps keep flowing through the pool.
+            while running < jobs && (!failed || ctx.options.keep_going) {
                 let Some((_, Reverse(id))) = ready.pop() else {
                     break;
                 };
@@ -319,7 +324,7 @@ fn execute_step(step: &Step, ctx: &ExecContext<'_>) -> StepOutcome {
             if !extras_ok {
                 continue;
             }
-            match restore_cached(step, &cached, &cached_extras) {
+            match restore_cached(&ctx.cache, step, &cached, &cached_extras) {
                 Ok(())
                     if {
                         // The restore just rewrote the outputs, so drop the stamps
@@ -542,10 +547,19 @@ fn copy_step(step: &Step) -> Result<()> {
     Ok(())
 }
 
-fn restore_cached(step: &Step, cached: &Path, cached_extras: &[PathBuf]) -> Result<()> {
-    util::atomic_copy(cached, &step.output)?;
+fn restore_cached(
+    cache: &Cache,
+    step: &Step,
+    cached: &Path,
+    cached_extras: &[PathBuf],
+) -> Result<()> {
+    // Hard links make cache hits nearly free when the cache lives on the same
+    // filesystem; the cache falls back to a plain copy across volumes. Cached
+    // objects carry checksums, so a consumer that overwrites a restored file in
+    // place is detected as a corrupt object and rebuilt next time.
+    cache.materialize(cached, &step.output)?;
     for (extra, cached_extra) in step.extra_outputs.iter().zip(cached_extras) {
-        util::atomic_copy(cached_extra, extra)?;
+        cache.materialize(cached_extra, extra)?;
     }
     // Only executables need the extra permission bit; setting it on objects is
     // harmless on Unix.

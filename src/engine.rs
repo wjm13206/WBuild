@@ -29,6 +29,7 @@ pub struct BuildRequest {
     pub verbose: bool,
     pub quiet: bool,
     pub no_cache: bool,
+    pub keep_going: bool,
     pub timings: bool,
     pub explain: bool,
     pub print_commands: bool,
@@ -116,7 +117,7 @@ pub fn build(loaded: &LoadedConfig, req: &BuildRequest) -> Result<BuildSummary> 
     let ctx = ExecContext {
         root: loaded.root.clone(),
         state: &state,
-        cache: Cache::new(&state_dir, cache_enabled),
+        cache: Cache::at(&loaded.cache_root(), cache_enabled),
         hasher: FileHasher::open(&state_dir),
         toolchain_fp: toolchain.fingerprint.clone(),
         options: ExecOptions {
@@ -128,6 +129,7 @@ pub fn build(loaded: &LoadedConfig, req: &BuildRequest) -> Result<BuildSummary> 
             print_commands: req.print_commands,
             explain: req.explain,
             no_cache: req.no_cache,
+            keep_going: req.keep_going,
         },
     };
 
@@ -478,6 +480,13 @@ pub fn clean(loaded: &LoadedConfig, all: bool) -> Result<()> {
             fs::remove_dir_all(&state_dir)
                 .with_context(|| format!("cannot remove `{}`", state_dir.display()))?;
             removed.push(state_dir.clone());
+        }
+        let cache_root = loaded.cache_root();
+        if cache_root.exists() && !cache_root.starts_with(&state_dir) {
+            println!(
+                "shared cache at {} was kept; run `wbuild cache clean` to remove it",
+                cache_root.display()
+            );
         }
     } else {
         let state_file = state_dir.join("state.json");
@@ -1098,16 +1107,31 @@ pub enum CacheAction {
     Stats,
     Clean,
     Dir,
+    /// Evict least-recently-used objects until the cache fits this many bytes.
+    Gc(u64),
 }
 
 /// Inspect or clear the content-addressed cache.
 pub fn cache(loaded: &LoadedConfig, action: CacheAction) -> Result<()> {
-    let state_dir = loaded.state_dir();
-    let cache = Cache::new(&state_dir, true);
+    let cache = Cache::at(&loaded.cache_root(), true);
     let root = cache.root();
 
     match action {
         CacheAction::Dir => println!("{}", root.display()),
+        CacheAction::Gc(max_bytes) => {
+            let report = cache
+                .gc(max_bytes)
+                .with_context(|| format!("cannot garbage-collect cache `{}`", root.display()))?;
+            println!(
+                "{}  {} -> {}  ({} evicted, {} index entries pruned, {} freed)",
+                root.display(),
+                format_bytes(report.before),
+                format_bytes(report.after),
+                report.removed,
+                report.pruned,
+                format_bytes(report.before.saturating_sub(report.after)),
+            );
+        }
         CacheAction::Clean => {
             cache
                 .clear()

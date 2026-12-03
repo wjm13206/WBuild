@@ -114,6 +114,10 @@ pub struct BuildArgs {
     /// Disable the local object cache for this invocation.
     #[arg(long = "no-cache")]
     pub no_cache: bool,
+
+    /// Keep building targets that do not depend on a failed step.
+    #[arg(short = 'k', long = "keep-going")]
+    pub keep_going: bool,
 }
 
 #[derive(Debug, Args)]
@@ -141,6 +145,8 @@ pub enum CacheActionArg {
     Clean,
     /// Print the cache directory.
     Dir,
+    /// Evict least-recently-used objects until the cache fits a size budget.
+    Gc,
 }
 
 #[derive(Debug, Args)]
@@ -148,6 +154,11 @@ pub struct CacheArgs {
     /// What to do with the cache (default: show statistics).
     #[arg(value_enum, default_value_t = CacheActionArg::Stats)]
     pub action: CacheActionArg,
+
+    /// Byte budget for `gc`, e.g. `512M` or `5G`.
+    /// Falls back to `build.cache_max_size` when omitted.
+    #[arg(long, value_name = "SIZE")]
+    pub max_size: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -266,6 +277,27 @@ pub fn run(cli: Cli) -> Result<i32> {
                 CacheActionArg::Stats => engine::CacheAction::Stats,
                 CacheActionArg::Clean => engine::CacheAction::Clean,
                 CacheActionArg::Dir => engine::CacheAction::Dir,
+                CacheActionArg::Gc => {
+                    let requested = args
+                        .max_size
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let configured = loaded.config.build.cache_max_size.trim();
+                            (!configured.is_empty()).then(|| configured.to_string())
+                        });
+                    let Some(text) = requested else {
+                        anyhow::bail!(
+                            "`cache gc` needs a size budget: pass --max-size (e.g. 5G) or set `build.cache_max_size`"
+                        );
+                    };
+                    let Some(bytes) = util::parse_size(&text) else {
+                        anyhow::bail!("cannot parse cache size `{text}` (try 512M or 5G)");
+                    };
+                    engine::CacheAction::Gc(bytes)
+                }
             };
             engine::cache(&loaded, action)?;
             Ok(0)
@@ -335,6 +367,7 @@ fn request(cli: &Cli, args: &BuildArgs, force: bool) -> BuildRequest {
         verbose: cli.verbose > 0,
         quiet: cli.quiet,
         no_cache: args.no_cache,
+        keep_going: args.keep_going,
         timings: args.timings,
         explain: args.explain,
         print_commands: args.print_commands,

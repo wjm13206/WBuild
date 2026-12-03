@@ -246,6 +246,56 @@ pub fn atomic_copy(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+/// Move `src` into place at `dst`, preferring a hard link when both live on the
+/// same filesystem and falling back to an atomic copy.
+///
+/// Used to restore cached artifacts: linking is free, while copying a large
+/// object can dominate a cache hit.
+pub fn link_or_copy(src: &Path, dst: &Path) -> io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dst.exists() {
+        let _ = fs::remove_file(dst);
+    }
+    if fs::hard_link(src, dst).is_ok() {
+        return Ok(());
+    }
+    atomic_copy(src, dst)
+}
+
+/// Parse a human size such as `1024`, `512K`, `10MB` or `1.5GiB` into bytes.
+///
+/// Suffixes are binary multiples (1 KiB = 1024 B), which is what people mean by
+/// "5G" in a cache budget.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(text.len());
+    let (number, suffix) = text.split_at(split);
+    let value: f64 = number.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let multiplier = match suffix.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" | "kib" => 1024.0,
+        "m" | "mb" | "mib" => 1024.0 * 1024.0,
+        "g" | "gb" | "gib" => 1024.0 * 1024.0 * 1024.0,
+        "t" | "tb" | "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    let bytes = value * multiplier;
+    if bytes >= u64::MAX as f64 {
+        return None;
+    }
+    Some(bytes as u64)
+}
+
 /// Best-effort executable permission bit (no-op on Windows).
 #[cfg(unix)]
 pub fn make_executable(path: &Path) -> io::Result<()> {
@@ -391,4 +441,31 @@ pub fn enable_ansi() {
 /// Resolve a possibly relative path against the current directory.
 pub fn current_dir() -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn parses_human_sizes() {
+        assert_eq!(parse_size("1024"), Some(1024));
+        assert_eq!(parse_size("512"), Some(512));
+        assert_eq!(parse_size("2K"), Some(2048));
+        assert_eq!(parse_size("2KiB"), Some(2048));
+        assert_eq!(parse_size("1.5M"), Some(1_572_864));
+        assert_eq!(parse_size("5G"), Some(5 * 1024 * 1024 * 1024));
+        assert_eq!(parse_size(" 10 MB "), Some(10 * 1024 * 1024));
+        assert_eq!(parse_size("1T"), Some(1024u64.pow(4)));
+    }
+
+    #[test]
+    fn rejects_garbage_sizes() {
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("   "), None);
+        assert_eq!(parse_size("12parsecs"), None);
+        assert_eq!(parse_size("G"), None);
+        assert_eq!(parse_size("-1K"), None);
+        assert_eq!(parse_size("1.2.3M"), None);
+    }
 }

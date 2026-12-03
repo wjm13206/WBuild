@@ -111,6 +111,7 @@ wbuild build -p release
 | `wbuild configure` | 打印已解析配置，不执行构建 |
 | `wbuild doctor` | 显示配置路径与检测到的工具链 |
 | `wbuild cache stats` | 查看缓存对象数与总字节 |
+| `wbuild cache gc --max-size 5G` | 按 LRU 淘汰超预算的缓存对象 |
 | `wbuild graph -o out.dot` | 输出 Graphviz 构建图 |
 | `wbuild watch` | 源文件变化时自动重建（500ms 轮询） |
 | `wbuild version` | 打印版本与宿主平台 |

@@ -29,8 +29,10 @@ Finished 5 built in 514ms
 - **简单**
 - **精准增量**
 - **本地缓存**
+- **缓存容量管理**：`wbuild cache gc --max-size 5G` 按 LRU 淘汰；`[build] cache_dir` / `WBUILD_CACHE_DIR` 可让多个 checkout 共享缓存
 - **自动依赖追踪**
 - **pkg-config 集成**：目标级 `pkg_config`，编译自动加 `--cflags`、链接自动加 `--libs`
+- **`-k` / `--keep-going`**：某步失败后继续构建无关目标，只有失败目标的下游停下来
 - **多目标**
 - **工具链管理**
 - **灵活的自定义步骤**

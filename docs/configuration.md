@@ -139,9 +139,13 @@ env = {}
 | `jobs` | `integer` | `0` | 并发步骤数；`0` 表示按可用 CPU 自动选择 |
 | `cache` | `bool` | `true` | 是否启用内容寻址缓存 |
 | `state_dir` | `string` | `".wbuild"` | 状态文件与缓存根目录（相对根目录） |
+| `cache_dir` | `string` | `""` | 覆盖缓存根目录（相对根目录）；空表示 `<state_dir>/cache`。`WBUILD_CACHE_DIR` 优先级更高 |
+| `cache_max_size` | `string` | `""` | `wbuild cache gc` 的默认预算，如 `"5G"`；空表示必须显式传 `--max-size` |
 | `timings` | `bool` | `false` | 每次构建是否写入 `.wbuild/timings.json` |
 
 `jobs` 的最终生效顺序：CLI `-j/--jobs` > `wbuild.toml` 的 `build.jobs` > 可用 CPU 数。
+
+把 `cache_dir` 指向共享目录（或在环境里设 `WBUILD_CACHE_DIR`）可让同一台机器上的多个 checkout 复用缓存对象；缓存与目标路径无关，因此可用于 worktree/CI 预热。命中时恢复优先使用硬链接，跨文件系统时自动回退为复制。
 
 ## [compiler]
 

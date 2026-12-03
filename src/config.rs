@@ -74,6 +74,13 @@ pub struct Build {
     /// Directory for state, cache and dependency files. Defaults to `.wbuild`.
     #[serde(default = "default_state_dir")]
     pub state_dir: String,
+    /// Override the cache root, e.g. a shared directory on a fast disk. Empty
+    /// keeps `<state_dir>/cache`; `WBUILD_CACHE_DIR` wins over this value.
+    #[serde(default)]
+    pub cache_dir: String,
+    /// Default budget for `wbuild cache gc`, e.g. `"5G"`. Empty means unset.
+    #[serde(default)]
+    pub cache_max_size: String,
     /// Collect a `timings.json` performance report.
     #[serde(default)]
     pub timings: bool,
@@ -86,6 +93,8 @@ impl Default for Build {
             jobs: 0,
             cache: true,
             state_dir: default_state_dir(),
+            cache_dir: String::new(),
+            cache_max_size: String::new(),
             timings: false,
         }
     }
@@ -356,6 +365,14 @@ impl Config {
         }
         if self.build.state_dir.trim().is_empty() {
             bail!("`build.state_dir` must not be empty");
+        }
+        if !self.build.cache_max_size.trim().is_empty()
+            && util::parse_size(&self.build.cache_max_size).is_none()
+        {
+            bail!(
+                "`build.cache_max_size` must be a size such as \"512M\" or \"5G\", got `{}`",
+                self.build.cache_max_size
+            );
         }
         if self.target.is_empty() && self.task.is_empty() {
             bail!("nothing to do: add at least one `[target.<name>]` or `[task.<name>]` table");
@@ -834,6 +851,21 @@ pub struct LoadedConfig {
 impl LoadedConfig {
     pub fn state_dir(&self) -> PathBuf {
         util::abs_path(&self.root, &self.config.build.state_dir)
+    }
+
+    /// Cache root: `WBUILD_CACHE_DIR`, then `build.cache_dir`, then
+    /// `<state_dir>/cache`.
+    pub fn cache_root(&self) -> PathBuf {
+        if let Some(value) = std::env::var_os("WBUILD_CACHE_DIR") {
+            if !value.is_empty() {
+                return util::abs_path(&self.root, value.to_string_lossy().as_ref());
+            }
+        }
+        let configured = self.config.build.cache_dir.trim();
+        if !configured.is_empty() {
+            return util::abs_path(&self.root, configured);
+        }
+        self.state_dir().join("cache")
     }
 
     pub fn profile(&self, requested: Option<&str>) -> Result<ResolvedProfile> {

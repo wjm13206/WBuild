@@ -54,7 +54,7 @@ state 与缓存均采用**原子替换**写入，避免崩溃时留下损坏文�
 
 ## 缓存布局
 
-缓存根目录为 `<state_dir>/cache`（默认 `.wbuild/cache`），采用内容寻址布局：
+缓存根目录为 `<state_dir>/cache`（默认 `.wbuild/cache`），可用 `[build] cache_dir` 或 `WBUILD_CACHE_DIR` 改到共享目录（布局不变），采用内容寻址布局：
 
 ```
 <state_dir>/
@@ -70,6 +70,8 @@ state 与缓存均采用**原子替换**写入，避免崩溃时留下损坏文�
 - `objects/<2hex>/<hash>.<ext>`：以产物 fingerprint 的前两个字符做分片（shard），避免单目录文件过多。
 - 每个缓存条目配套 `.meta` 文件，记录原始产物路径与内容校验和；读取时会校验，缺失或不匹配的条目会被丢弃（`discard`）。
 - 缓存条目以**命令 fingerprint** 为键，一个命令可对应多个产物变体（通过 `index` 索引），变体间仅在依赖指纹不同时才会被视为不同。
+- 命中时恢复优先走硬链接（同一文件系统上几乎零拷贝），跨文件系统回退为复制；被原地改写的恢复产物校验和不匹配，会被当作损坏条目丢弃并在下次构建重建。
+- 每次命中都会刷新对象文件的 mtime，`wbuild cache gc` 依据它做 LRU 淘汰。
 
 ## 状态文件
 
@@ -85,8 +87,9 @@ state 与缓存均采用**原子替换**写入，避免崩溃时留下损坏文�
 | `wbuild clean` | 输出目录（默认 `build/`） | 缓存对象、状态文件 |
 | `wbuild clean --all` | 整个 `state_dir`（含 `state.json`、缓存） | — |
 | `wbuild cache clean` | 缓存根目录全部对象与索引 | 状态文件 |
+| `wbuild cache gc --max-size 5G` | 超出预算的 LRU 对象及其索引条目 | 预算内的缓存与状态文件 |
 
-> 因此，默认 `clean` 之后的下一次构建仍能命中之前的缓存；只有 `--all` 或 `cache clean` 会真正清空内容寻址缓存。
+> 因此，默认 `clean` 之后的下一次构建仍能命中之前的缓存；只有 `--all` 或 `cache clean` 会真正清空内容寻址缓存。`clean --all` 不会删除 `state_dir` 之外的共享缓存根目录，只会提示用 `cache clean` 清理。
 
 ## 注意事项
 

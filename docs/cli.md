@@ -30,14 +30,14 @@ WBuild 的命令行采用 `wbuild [全局选项] <子命令> [子命令选项] [
 | `task [NAME...] [--list] [--dry-run] [-- ARGS...]` | 运行 `[task.<name>]` 声明的 shell 任务 |
 | `configure` | 打印解析后的配置，不执行构建 |
 | `profile` | 读取 `.wbuild/timings.json`，列出最慢的步骤 |
-| `cache [stats\|clean\|dir]` | 缓存统计 / 清空缓存 / 打印缓存目录 |
+| `cache [stats\|clean\|dir\|gc] [--max-size SIZE]` | 缓存统计 / 清空缓存 / 打印缓存目录 / 按大小预算做 LRU 淘汰 |
 | `version` | 打印版本与宿主平台（可在项目外运行） |
 | `init [DIR] [--name N] [--force]` | 生成项目骨架 |
 
 ### build
 
 ```
-wbuild build [TARGET...] [--force] [--dry-run] [--timings] [--explain] [--print-commands] [--no-cache]
+wbuild build [TARGET...] [--force] [--dry-run] [--timings] [--explain] [--print-commands] [--no-cache] [-k|--keep-going]
 ```
 
 | 选项 | 说明 |
@@ -48,6 +48,7 @@ wbuild build [TARGET...] [--force] [--dry-run] [--timings] [--explain] [--print-
 | `--explain` | 对每一步打印 `reason: <原因>` |
 | `--print-commands` | 对每一步打印 `$ <command>` |
 | `--no-cache` | 本次构建不读写缓存 |
+| `-k, --keep-going` | 某步失败后继续构建与它无关的目标；失败目标的下游步骤保持 not run |
 
 输出示例：
 
@@ -68,7 +69,7 @@ Finished 3 built, 2 up-to-date in 320ms
 
 `--explain` 会额外打印每一步重建的原因，例如输入文件变更、工具链版本变更、指令集或标志变更等。
 
-退出码：构建成功 `0`，任一步骤失败 `1`。失败时打印 `error: N step(s) failed[, M not run]`。
+退出码：构建成功 `0`，任一步骤失败 `1`。失败时打印 `error: N step(s) failed[, M not run]`；带 `-k` 时 `M not run` 是失败步骤的直接或间接下游，其余独立分支照常完成。
 
 ### rebuild
 
@@ -274,6 +275,14 @@ tasks:
 | `stats` | 打印缓存根目录、对象数量与总字节、索引命令数 |
 | `clean` | 清空缓存，输出 `cleared <root>` |
 | `dir` | 打印缓存根目录路径 |
+| `gc` | 按 LRU 淘汰对象直到总字节不超过预算；未传 `--max-size` 时用 `build.cache_max_size` |
+
+```console
+wbuild cache gc --max-size 5G
+# C:\proj\.wbuild\cache  6.2 GB -> 4.9 GB  (37 evicted, 41 index entries pruned, 1.3 GB freed)
+```
+
+`--max-size` 接受 `512K`、`20M`、`5G`、`1.5G` 等形式（二进制倍数）。被淘汰对象对应的索引条目会一并剪除，后续构建把它们当作普通缓存未命中。缓存根目录可用 `[build] cache_dir` 或环境变量 `WBUILD_CACHE_DIR` 指向共享目录。
 
 ### version
 
