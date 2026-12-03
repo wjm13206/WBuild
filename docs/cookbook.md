@@ -80,7 +80,7 @@ include = ["include"]
 links = ["core"]
 ```
 
-`links` 声明的目标会先于当前目标构建，并参与链接。
+`links` 声明的目标会先于当前目标构建，并参与链接。静态库目标上写的 `libs` / `lib_dirs` 会随 `links` 传递给链接它的目标，所以公共依赖只写一次即可。
 
 ## 自定义步骤（codegen 等）
 

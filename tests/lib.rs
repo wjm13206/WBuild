@@ -243,6 +243,72 @@ fn cache_roundtrips_and_deduplicates_variants() {
 }
 
 #[test]
+fn static_library_link_interface_reaches_consumers() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("wbuild.toml"),
+        r#"
+[project]
+name = "corelib"
+
+[target.app]
+kind = "exe"
+sources = ["src/*.c"]
+links = ["core"]
+
+[target.core]
+kind = "staticlib"
+sources = ["core/*.c"]
+libs = ["m"]
+lib_dirs = ["core/lib"]
+"#,
+    );
+    write(
+        &dir.path().join("src/main.c"),
+        "int core_value(void);\nint main(void) { return core_value() == 42 ? 0 : 1; }\n",
+    );
+    write(
+        &dir.path().join("core/core.c"),
+        "int core_value(void) { return 42; }\n",
+    );
+
+    let loaded = Config::load(Some(&dir.path().join("wbuild.toml"))).unwrap();
+    let profile = loaded.config.resolve_profile("debug").unwrap();
+    let Ok(tc) = Toolchain::detect(&loaded.config.compiler, &loaded.root) else {
+        eprintln!("skipping: no compiler toolchain detected");
+        return;
+    };
+    let plan = Planner::build(&loaded, &profile, &tc, &[]).unwrap();
+
+    let link = plan
+        .steps
+        .iter()
+        .find(|step| matches!(step.kind, StepKind::Link))
+        .unwrap();
+    let command = link.args.join(" ");
+    assert!(
+        command.contains("-lm") || command.contains("m.lib"),
+        "static library `libs` must reach the consumer link step: {command}"
+    );
+    assert!(
+        command.contains("core/lib") || command.contains("core\\lib"),
+        "static library `lib_dirs` must reach the consumer link step: {command}"
+    );
+
+    // The archive step itself must stay a pure `ar` invocation.
+    let archive = plan
+        .steps
+        .iter()
+        .find(|step| matches!(step.kind, StepKind::Archive))
+        .unwrap();
+    assert!(
+        !archive.args.iter().any(|arg| arg == "-lm" || arg == "m.lib"),
+        "a staticlib must not link its own libraries: {:?}",
+        archive.args
+    );
+}
+
+#[test]
 fn hashing_is_content_addressed() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("data.bin");

@@ -944,6 +944,7 @@ impl<'a> Planner<'a> {
                 let linker = self.toolchain_for(name).require_linker()?.clone();
                 let family = linker.family;
                 let shared = target.kind == Kind::Sharedlib;
+                let (interface_dirs, interface_libs) = self.static_link_interface(target);
                 let mut args = Vec::new();
                 let mut extra_outputs = Vec::new();
                 let mut import_lib = None;
@@ -970,7 +971,13 @@ impl<'a> Planner<'a> {
                     for dir in self.lib_dirs(target) {
                         args.push(format!("/LIBPATH:{}", self.arg(&dir)));
                     }
+                    for dir in &interface_dirs {
+                        args.push(format!("/LIBPATH:{}", self.arg(dir)));
+                    }
                     for lib in self.libs(target) {
+                        args.push(format!("{lib}.lib"));
+                    }
+                    for lib in &interface_libs {
                         args.push(format!("{lib}.lib"));
                     }
                     if shared {
@@ -997,7 +1004,13 @@ impl<'a> Planner<'a> {
                     for dir in self.lib_dirs(target) {
                         args.push(format!("-L{}", self.arg(&dir)));
                     }
+                    for dir in &interface_dirs {
+                        args.push(format!("-L{}", self.arg(dir)));
+                    }
                     for lib in self.libs(target) {
+                        args.push(format!("-l{lib}"));
+                    }
+                    for lib in &interface_libs {
                         args.push(format!("-l{lib}"));
                     }
                     for flag in &pkg.libs {
@@ -1537,6 +1550,55 @@ impl<'a> Planner<'a> {
 
     fn libs(&self, target: &Target) -> Vec<String> {
         target.libs.clone()
+    }
+
+    /// Libraries a static library's consumers must link too.
+    ///
+    /// A `staticlib` has no link step of its own, so its `libs`/`lib_dirs` would
+    /// otherwise be dead configuration. They travel down `links` edges instead,
+    /// which is what a consumer means by "link `core`".
+    fn static_link_interface(&self, target: &Target) -> (Vec<PathBuf>, Vec<String>) {
+        let mut dirs = Vec::new();
+        let mut libs = Vec::new();
+        let mut seen = BTreeSet::new();
+        self.collect_link_interface(&target.links, &mut dirs, &mut libs, &mut seen);
+        (dirs, libs)
+    }
+
+    fn collect_link_interface(
+        &self,
+        links: &[String],
+        dirs: &mut Vec<PathBuf>,
+        libs: &mut Vec<String>,
+        seen: &mut BTreeSet<String>,
+    ) {
+        for link in links {
+            let base = link_target(link);
+            if !seen.insert(base.to_string()) {
+                continue;
+            }
+            let Some(dep) = self.loaded.config.target.get(base) else {
+                continue;
+            };
+            if dep.kind != Kind::Staticlib {
+                // Shared libraries already carry their dependencies, and named
+                // outputs have no target-level interface to export.
+                continue;
+            }
+            for lib in &dep.libs {
+                if !libs.iter().any(|existing| existing == lib) {
+                    libs.push(lib.clone());
+                }
+            }
+            for dir in self.lib_dirs(dep) {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+            // Depth-first keeps a static library before the libraries it needs,
+            // which is the order static linkers consume archives in.
+            self.collect_link_interface(&dep.links, dirs, libs, seen);
+        }
     }
 
     fn arg(&self, path: &Path) -> String {

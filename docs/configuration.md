@@ -238,8 +238,8 @@ cflags = ["-fsanitize=address"]
 | `defines` | `array[string]` | `[]` | 预处理宏定义 |
 | `cflags` / `cxxflags` / `asmflags` / `rustflags` / `ldflags` | `array[string]` | `[]` | 目标级标志 |
 | `links` | `array[string]` | `[]` | 依赖的其他 WBuild 目标名称 |
-| `libs` | `array[string]` | `[]` | 系统库，如 `["m", "pthread"]` |
-| `lib_dirs` | `array[string]` | `[]` | 库搜索目录 |
+| `libs` | `array[string]` | `[]` | 系统库，如 `["m", "pthread"]`；写在 `staticlib` 上会传递给消费者 |
+| `lib_dirs` | `array[string]` | `[]` | 库搜索目录；写在 `staticlib` 上会传递给消费者 |
 | `pkg_config` | `array[string]` | `[]` | `pkg-config` 包名，编译加 `--cflags`、链接加 `--libs` |
 | `cxx_std` | `string?` | `null` | C++ 标准，如 `"17"` |
 | `output` | `string?` | `null` | 显式产物名称或路径 |
@@ -253,6 +253,23 @@ cflags = ["-fsanitize=address"]
 | `test` | `bool` | `false` | 标记为测试目标，`wbuild test` 会运行它 |
 
 `pkg_config` 把包名交给 `pkg-config`：编译步骤追加 `--cflags` 的输出，链接步骤追加 `--libs` 的输出。结果会进入命令指纹，因此升级系统库后会自动重建。只支持 gcc/clang 工具链（MSVC 会直接报错），且只适用于 C/C++/object 目标；`staticlib` 只使用其中的编译标志。用环境变量 `PKG_CONFIG` 可以指定别的可执行文件，交叉编译时通常指向工具链自带的 wrapper。
+
+`staticlib` 本身没有链接步骤，所以它声明的 `libs` / `lib_dirs` 会沿着 `links` 边传递给链接它的 `exe` / `sharedlib`（递归、去重，静态库排在它依赖的库之前）。因此公共依赖只需在库目标上写一次：
+
+```toml
+[target.core]
+kind = "staticlib"
+sources = ["core/*.c"]
+libs = ["m", "pthread"]
+lib_dirs = ["vendor/lib"]
+
+[target.app]
+kind = "exe"
+sources = ["src/*.c"]
+links = ["core"]   # 自动带上 -Lvendor/lib -lm -lpthread
+```
+
+`sharedlib` 的依赖已经打进动态库里，不会再向上传递；`pkg_config` 的 `--libs` 目前也不会传递（只作用于声明它的目标）。
 
 ```toml
 [target.gui]
